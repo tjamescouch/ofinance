@@ -1,0 +1,4 @@
+* Rare downward jumps. The short put earns premium until one arrives: compare CVaR with sd.
+.model merton S0=100 r=0.03 q=0.0 sigma=0.15 lambda=0.4 muJ=-0.2 sigmaJ=0.1
+CRASH -1 put K=85 T=0.5
+.end

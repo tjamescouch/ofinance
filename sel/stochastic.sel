@@ -1,0 +1,318 @@
+-- Stochastic calculus and derivatives pricing in Selection Calculus (.sel).
+-- Every drift, diffusion, payoff formula and transition density of ofinance is written once, here.
+-- Milstein terms, Ito generators, Greeks, likelihood-ratio scores, calibration gradients, Durrleman's g
+-- and Dupire's local variance are '[...] of these laws, taken by sel2metal; none is written by hand.
+-- src/live.py lowers this file; it lists which derivatives of each law the engines ask for.
+
+pi_ = 3.14159
+root2 = 1.41421
+-- (src/live.py puts the full float64 back for these two and for 2/sqrt(pi); any other long constant is refused.)
+
+ncdf(x) = 0.5 * (1.0 + erf(x / root2))
+
+-- 1. Laws: drift and diffusion ------------------------------------------------------------------
+
+gbm_mu(S, r, q) = (r - q) * S
+gbm_sig(S, sigma) = sigma * S
+-- CEV: sigma is the lognormal volatility at the level Sref, so beta = 1 is GBM.
+cev_sig(S, sigma, beta, Sref) = sigma * Sref * exp(beta * log(S / Sref))
+ou_mu(x, kappa, theta) = kappa * (theta - x)
+cir_sig(v, xi) = xi * sqrt(max(v, 1e-12))
+sabr_sig(F, a, beta) = a * exp(beta * log(F))
+
+-- 2. Milstein: 0.5 sigma sigma' (dW^2 - dt), with sigma' = '[S] sigma ----------------------------
+
+gbm_mil(S, sigma) = 0.5 * gbm_sig(S, sigma) * ('[S] gbm_sig(S, sigma))
+cev_mil(S, sigma, beta, Sref) = 0.5 * cev_sig(S, sigma, beta, Sref) * ('[S] cev_sig(S, sigma, beta, Sref))
+cir_mil(v, xi) = 0.5 * cir_sig(v, xi) * ('[v] cir_sig(v, xi))
+sabr_mil(F, a, beta) = 0.5 * sabr_sig(F, a, beta) * ('[F] sabr_sig(F, a, beta))
+
+var_a(v, xi) = 0.5 * cir_sig(v, xi) * cir_sig(v, xi)
+
+-- 3. The Ito generator L f = mu f' + 0.5 sigma^2 f'' ---------------------------------------------
+
+ito_log(S, mu, sig) = mu * ('[S] log(S)) + 0.5 * sig * sig * ('[S] ('[S] log(S)))
+ito_square(S, mu, sig) = mu * ('[S] (S * S)) + 0.5 * sig * sig * ('[S] ('[S] (S * S)))
+-- The process x = log S that the 1-D PDE grids live on: its drift is L log S, its half-variance is below.
+logx_gbm_mu(S, r, q, sigma) = ito_log(S, gbm_mu(S, r, q), gbm_sig(S, sigma))
+logx_gbm_a(S, sigma) = 0.5 * d * d
+  where d = gbm_sig(S, sigma) * ('[S] log(S))
+logx_cev_mu(S, r, q, sigma, beta, Sref) = ito_log(S, gbm_mu(S, r, q), cev_sig(S, sigma, beta, Sref))
+logx_cev_a(S, sigma, beta, Sref) = 0.5 * d * d
+  where d = cev_sig(S, sigma, beta, Sref) * ('[S] log(S))
+
+-- 4. One time step of each law -------------------------------------------------------------------
+
+gbm_step(S, r, q, sigma, dt, z) = S * exp((r - q - 0.5 * sigma * sigma) * dt + sigma * sqrt(dt) * z)
+gbm_mil_step(S, r, q, sigma, dt, z) =
+  S + gbm_mu(S, r, q) * dt + gbm_sig(S, sigma) * sqrt(dt) * z + gbm_mil(S, sigma) * dt * (z * z - 1.0)
+cev_step(S, r, q, sigma, beta, Sref, dt, z) =
+  max(1e-8 * Sref, S + gbm_mu(S, r, q) * dt + cev_sig(S, sigma, beta, Sref) * sqrt(dt) * z
+    + cev_mil(S, sigma, beta, Sref) * dt * (z * z - 1.0))
+
+-- Heston by full truncation: v may go below zero, but only its positive part is ever used.
+heston_S(S, v, r, q, dt, z) = S * exp((r - q - 0.5 * vp) * dt + sqrt(vp * dt) * z)
+  where vp = max(v, 1e-12)
+heston_v(v, kappa, theta, xi, rho, dt, z, zp) =
+  v + ou_mu(max(v, 0.0), kappa, theta) * dt + cir_sig(v, xi) * sqrt(dt) * w + cir_mil(v, xi) * dt * (w * w - 1.0)
+  where w = rho * z + sqrt(1.0 - rho * rho) * zp
+
+-- Andersen's quadratic-exponential variance step: moment-matched, never negative, one normal in.
+qe_m(v, kappa, theta, dt) = theta + (v - theta) * exp(0.0 - kappa * dt)
+qe_s2(v, kappa, theta, xi, dt) =
+  v * xi * xi * e * (1.0 - e) / kappa + theta * xi * xi * (1.0 - e) * (1.0 - e) / (2.0 * kappa)
+  where e = exp(0.0 - kappa * dt)
+qe_psi(v, kappa, theta, xi, dt) = qe_s2(v, kappa, theta, xi, dt) / (m * m)
+  where m = qe_m(v, kappa, theta, dt)
+qe_b2(psi) = 2.0 / psi - 1.0 + sqrt(2.0 / psi) * sqrt(max(2.0 / psi - 1.0, 0.0))
+qe_step(v, kappa, theta, xi, dt, z) =
+  (psi <= 1.5) * a * (sqrt(b2) + z) * (sqrt(b2) + z) +
+  (psi > 1.5) * max(0.0, log((1.0 - p) / max(1.0 - ncdf(z), 1e-16)) / bet)
+  where m = qe_m(v, kappa, theta, dt)
+        psi = qe_psi(v, kappa, theta, xi, dt)
+        b2 = qe_b2(max(min(psi, 1.5), 1e-12))
+        a = m / (1.0 + b2)
+        pe = max(psi, 1.5)
+        p = (pe - 1.0) / (pe + 1.0)
+        bet = (1.0 - p) / m
+-- The log-price step that goes with it, with the drift that makes the discounted price a martingale exactly.
+qe_logS(v, vn, r, q, kappa, theta, xi, rho, dt, z) =
+  (r - q) * dt + k0 + k1 * v + k2 * vn + sqrt(k34 * (v + vn)) * z
+  where k1 = 0.5 * dt * (kappa * rho / xi - 0.5) - rho / xi
+        k2 = 0.5 * dt * (kappa * rho / xi - 0.5) + rho / xi
+        k34 = 0.5 * dt * (1.0 - rho * rho)
+        bigA = k2 + 0.5 * k34
+        m = qe_m(v, kappa, theta, dt)
+        psi = qe_psi(v, kappa, theta, xi, dt)
+        b2 = qe_b2(max(min(psi, 1.5), 1e-12))
+        a = m / (1.0 + b2)
+        pe = max(psi, 1.5)
+        p = (pe - 1.0) / (pe + 1.0)
+        bet = (1.0 - p) / m
+        den = max(1.0 - 2.0 * bigA * a, 1e-6)
+        lq = bigA * b2 * a / den - 0.5 * log(den)
+        le = log(max(p + bet * (1.0 - p) / max(bet - bigA, 1e-6), 1e-12))
+        k0 = 0.0 - (psi <= 1.5) * lq - (psi > 1.5) * le - (k1 + 0.5 * k34) * v
+
+-- Jumps: J is the sum of the step's log jumps, comp the compensator lambda E[e^J - 1].
+merton_comp(lam, muj, sigj) = lam * (exp(muj + 0.5 * sigj * sigj) - 1.0)
+kou_comp(lam, p, eta1, eta2) = lam * (p * eta1 / (eta1 - 1.0) + (1.0 - p) * eta2 / (eta2 + 1.0) - 1.0)
+merton_J(n, muj, sigj, zj) = n * muj + sqrt(n) * sigj * zj
+jump_step(S, r, q, sigma, comp, dt, z, J) =
+  S * exp((r - q - comp - 0.5 * sigma * sigma) * dt + sigma * sqrt(dt) * z + J)
+
+sabr_a(a, nu, dt, z) = a * exp(sqrt(dt) * nu * z - 0.5 * nu * nu * dt)
+sabr_F(F, a, beta, dt, z) =
+  max(1e-8, F + sabr_sig(F, a, beta) * sqrt(dt) * z + sabr_mil(F, a, beta) * dt * (z * z - 1.0))
+
+-- Vasicek and Hull-White: the exact joint step of x and of its integral over the step.
+ou_mean(x, kappa, theta, dt) = theta + (x - theta) * exp(0.0 - kappa * dt)
+ou_sd(kappa, sigma, dt) = sigma * sqrt((1.0 - exp(0.0 - 2.0 * kappa * dt)) / (2.0 * kappa))
+ou_Imean(x, kappa, theta, dt) = theta * dt + (x - theta) * (1.0 - exp(0.0 - kappa * dt)) / kappa
+ou_Ivar(kappa, sigma, dt) =
+  sigma * sigma * (dt - 2.0 * (1.0 - e) / kappa + (1.0 - e * e) / (2.0 * kappa)) / (kappa * kappa)
+  where e = exp(0.0 - kappa * dt)
+ou_cov(kappa, sigma, dt) = 0.5 * sigma * sigma * (1.0 - e) * (1.0 - e) / (kappa * kappa)
+  where e = exp(0.0 - kappa * dt)
+hw_shift(t, f0, kappa, sigma) = f0 + 0.5 * sigma * sigma * b * b
+  where b = (1.0 - exp(0.0 - kappa * t)) / kappa
+
+-- 5. Between two grid points: Brownian-bridge survival and extremum -------------------------------
+-- tv is the variance of the log price over the step; side is +1 for an upper barrier, -1 for a lower.
+
+bridge_surv(a, b, B, side, tv) = (ua > 0.0) * (ub > 0.0) * (1.0 - exp(0.0 - 2.0 * max(ua, 0.0) * max(ub, 0.0) / tv))
+  where ua = side * (log(B) - log(a))
+        ub = side * (log(B) - log(b))
+-- The maximum (side +1) or minimum (side -1) between a and b, from one uniform u.
+bridge_ext(a, b, side, tv, u) = exp(0.5 * (log(a) + log(b) + side * sqrt(d * d - 2.0 * tv * log(u))))
+  where d = log(b) - log(a)
+
+-- 6. Likelihood-ratio scores and path-held tangents of GBM ----------------------------------------
+-- lr_logp is log[ p(S1 | S0) * survival ]; its derivatives are the weights for digitals and barriers.
+-- side = 0 means no barrier.
+
+lr_logp(S0, S1, r, q, sigma, dt, B, side) =
+  0.0 - 0.5 * z * z - log(sigma) - 0.5 * log(dt) + log(max(surv, 1e-300))
+  where z = (log(S1 / S0) - (r - q - 0.5 * sigma * sigma) * dt) / (sigma * sqrt(dt))
+        nob = 1.0 - side * side
+        surv = nob + (1.0 - nob) * (1.0 - exp(0.0 - 2.0 * (log(B) - log(S0)) * (log(B) - log(S1)) / (sigma * sigma * dt)))
+gbm_flow(S0, r, q, sigma, t, W) = S0 * exp((r - q - 0.5 * sigma * sigma) * t + sigma * W)
+gbm_W(St, S0, r, q, sigma, t) = (log(St / S0) - (r - q - 0.5 * sigma * sigma) * t) / sigma
+flow_S0(S0, r, q, sigma, t, W) = '[S0] gbm_flow(S0, r, q, sigma, t, W)
+flow_sigma(S0, r, q, sigma, t, W) = '[sigma] gbm_flow(S0, r, q, sigma, t, W)
+-- dS_t/dS0 and dS_t/dsigma as functions of S_t, so that they can be differentiated with the path held.
+tan_S0(St, S0, r, q, sigma, t) = flow_S0(S0, r, q, sigma, t, gbm_W(St, S0, r, q, sigma, t))
+tan_sigma(St, S0, r, q, sigma, t) = flow_sigma(S0, r, q, sigma, t, gbm_W(St, S0, r, q, sigma, t))
+
+-- 7. Closed forms ---------------------------------------------------------------------------------
+-- phi is +1 for a call and -1 for a put.
+
+bs_d1(S, K, T, r, q, sigma) = (log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / (sigma * sqrt(T))
+bs(S, K, T, r, q, sigma, phi) =
+  phi * (S * exp(0.0 - q * T) * ncdf(phi * d1) - K * exp(0.0 - r * T) * ncdf(phi * (d1 - sigma * sqrt(T))))
+  where d1 = bs_d1(S, K, T, r, q, sigma)
+bs_digital(S, K, T, r, q, sigma, phi) = exp(0.0 - r * T) * ncdf(phi * (bs_d1(S, K, T, r, q, sigma) - sigma * sqrt(T)))
+-- The Feynman-Kac residual -dV/dT + L V - r V, which is zero for every price.
+bs_fk(S, K, T, r, q, sigma, phi) =
+  0.0 - ('[T] bs(S, K, T, r, q, sigma, phi)) + gbm_mu(S, r, q) * ('[S] bs(S, K, T, r, q, sigma, phi))
+  + 0.5 * sg * sg * ('[S] ('[S] bs(S, K, T, r, q, sigma, phi))) - r * bs(S, K, T, r, q, sigma, phi)
+  where sg = gbm_sig(S, sigma)
+
+-- Reiner-Rubinstein single barriers: the caller picks the terms A..F with coefficients ca..cf.
+rr(S, K, T, r, q, sigma, H, R, phi, eta, ca, cb, cc, cd, ce, cf) =
+  ca * (phi * (Sq * ncdf(phi * x1) - Kr * ncdf(phi * (x1 - sv)))) +
+  cb * (phi * (Sq * ncdf(phi * x2) - Kr * ncdf(phi * (x2 - sv)))) +
+  cc * (phi * (Sq * h2 * ncdf(eta * y1) - Kr * h0 * ncdf(eta * (y1 - sv)))) +
+  cd * (phi * (Sq * h2 * ncdf(eta * y2) - Kr * h0 * ncdf(eta * (y2 - sv)))) +
+  ce * (R * exp(0.0 - r * T) * (ncdf(eta * (x2 - sv)) - h0 * ncdf(eta * (y2 - sv)))) +
+  cf * (R * (exp((mu + lm) * lh) * ncdf(eta * zz) + exp((mu - lm) * lh) * ncdf(eta * (zz - 2.0 * lm * sv))))
+  where sv = sigma * sqrt(T)
+        mu = (r - q) / (sigma * sigma) - 0.5
+        lm = sqrt(mu * mu + 2.0 * r / (sigma * sigma))
+        lh = log(H / S)
+        Sq = S * exp(0.0 - q * T)
+        Kr = K * exp(0.0 - r * T)
+        h0 = exp(2.0 * mu * lh)
+        h2 = exp(2.0 * (mu + 1.0) * lh)
+        x1 = log(S / K) / sv + (1.0 + mu) * sv
+        x2 = log(S / H) / sv + (1.0 + mu) * sv
+        y1 = (2.0 * log(H) - log(S) - log(K)) / sv + (1.0 + mu) * sv
+        y2 = lh / sv + (1.0 + mu) * sv
+        zz = lh / sv + lm * sv
+
+-- Geometric Asian over M equally spaced fixings T/M .. T.
+geo_asian(S, K, T, r, q, sigma, phi, M) =
+  phi * exp(0.0 - r * T) * (exp(mg + 0.5 * vg) * ncdf(phi * (d2 + sqrt(vg))) - K * ncdf(phi * d2))
+  where mg = log(S) + (r - q - 0.5 * sigma * sigma) * T * (M + 1.0) / (2.0 * M)
+        vg = sigma * sigma * T * (M + 1.0) * (2.0 * M + 1.0) / (6.0 * M * M)
+        d2 = (mg - log(K)) / sqrt(vg)
+
+-- Continuously monitored lookbacks (Goldman-Sosin-Gatto; Conze-Viswanathan). Needs r /= q.
+look_core(S, m, T, r, q, sigma, phi) =
+  phi * (S * exp(0.0 - q * T) * ncdf(phi * d1) - m * exp(0.0 - r * T) * ncdf(phi * (d1 - sigma * sqrt(T)))) +
+  phi * S * exp(0.0 - r * T) * sigma * sigma / (2.0 * b) *
+    (exp(b * T) * ncdf(phi * d1) - exp(0.0 - 2.0 * b * log(S / m) / (sigma * sigma)) * ncdf(phi * (d1 - 2.0 * b * sqrt(T) / sigma)))
+  where b = r - q
+        d1 = bs_d1(S, m, T, r, q, sigma)
+look_fixed(S, K, T, r, q, sigma, phi) = exp(0.0 - r * T) * max(phi * (S - K), 0.0) + look_core(S, m, T, r, q, sigma, phi)
+  where m = phi * max(phi * K, phi * S)
+look_float(S, T, r, q, sigma, phi) =
+  phi * S * (exp(0.0 - q * T) - exp(0.0 - r * T)) + look_core(S, S, T, r, q, sigma, 0.0 - phi)
+
+margrabe(S1, S2, T, q1, q2, s1, s2, rho) =
+  S1 * exp(0.0 - q1 * T) * ncdf(d1) - S2 * exp(0.0 - q2 * T) * ncdf(d1 - sv)
+  where sv = sqrt((s1 * s1 + s2 * s2 - 2.0 * rho * s1 * s2) * T)
+        d1 = (log(S1 / S2) + (q2 - q1) * T) / sv + 0.5 * sv
+
+vasicek_zcb(r0, kappa, theta, sigma, T) =
+  exp((theta - 0.5 * sigma * sigma / (kappa * kappa)) * (b - T) - 0.25 * sigma * sigma * b * b / kappa - b * r0)
+  where b = (1.0 - exp(0.0 - kappa * T)) / kappa
+cir_zcb(r0, kappa, theta, sigma, T) =
+  exp((2.0 * kappa * theta / (sigma * sigma)) * (log(2.0 * h / den) + 0.5 * (kappa + h) * T) - 2.0 * (eh - 1.0) * r0 / den)
+  where h = sqrt(kappa * kappa + 2.0 * sigma * sigma)
+        eh = exp(h * T)
+        den = 2.0 * h + (kappa + h) * (eh - 1.0)
+-- Jamshidian: an option expiring at T on a unit zero-coupon bond paid at T + tau.
+bond_option(PT, PU, K, kappa, sigma, T, tau, phi) = phi * (PU * ncdf(phi * h) - K * PT * ncdf(phi * (h - sp)))
+  where sp = sigma * (1.0 - exp(0.0 - kappa * tau)) / kappa * sqrt((1.0 - exp(0.0 - 2.0 * kappa * T)) / (2.0 * kappa))
+        h = log(PU / (PT * K)) / sp + 0.5 * sp
+
+-- 8. Volatility smiles ------------------------------------------------------------------------------
+
+hagan(K, F, T, alpha, beta, rho, nu) =
+  alpha / (fk * (1.0 + ob * ob * lk * lk / 24.0 + ob * ob * ob * ob * lk * lk * lk * lk / 1920.0)) * zx *
+  (1.0 + T * (ob * ob * alpha * alpha / (24.0 * fk * fk) + 0.25 * rho * beta * nu * alpha / fk
+              + (2.0 - 3.0 * rho * rho) * nu * nu / 24.0))
+  where ob = 1.0 - beta
+        lk = log(F / K)
+        fk = exp(0.5 * ob * log(F * K))
+        z = nu * fk * lk / alpha
+        near = (abs(z) < 0.0003) * 1.0
+        zs = z + near
+        xz = log((sqrt(1.0 - 2.0 * rho * zs + zs * zs) + zs - rho) / (1.0 - rho))
+        zx = near * (1.0 - 0.5 * rho * z + (2.0 - 3.0 * rho * rho) * z * z / 12.0) + (1.0 - near) * zs / xz
+
+svi_w(k, a, b, rho, m, s) = a + b * (rho * (k - m) + sqrt((k - m) * (k - m) + s * s))
+-- Durrleman: the density of a slice is g times a positive factor, so g < 0 is butterfly arbitrage.
+durrleman(k, w, wk, wkk) =
+  (1.0 - 0.5 * k * wk / w) * (1.0 - 0.5 * k * wk / w) - 0.25 * wk * wk * (1.0 / w + 0.25) + 0.5 * wkk
+svi_g(k, a, b, rho, m, s) =
+  durrleman(k, svi_w(k, a, b, rho, m, s), '[k] svi_w(k, a, b, rho, m, s), '[k] ('[k] svi_w(k, a, b, rho, m, s)))
+-- Dupire on total variance w(k, T), k = log(K / F(T)).
+sabr_w(k, T, F, alpha, beta, rho, nu) = T * h * h
+  where h = hagan(F * exp(k), F, T, alpha, beta, rho, nu)
+locvar(k, w, wk, wkk, wT) = wT / durrleman(k, w, wk, wkk)
+-- The density of k = log(S_T / F) that a slice implies.
+smile_density(k, w, g) = g * exp(0.0 - 0.5 * d2 * d2) / sqrt(2.0 * pi_ * w)
+  where d2 = 0.0 - k / sqrt(w) - 0.5 * sqrt(w)
+-- and on call prices, for a model that gives those.
+dupire_c(K, r, q, C, CT, CK, CKK) = (CT + (r - q) * K * CK + q * C) / (0.5 * K * K * CKK)
+
+-- 9. Fourier: Lewis's integrand for exp(-rT) E[min(S_T, K)] --------------------------------------------
+-- With z = u - i/2 the exponent z^2 + iz is the real number w = u^2 + 1/4. A complex number is a (re, im) pair.
+
+lewis(S, K, T, r, q, u, pre, pim) =
+  exp(0.5 * (log(S) + log(K) - (r + q) * T) + pre) * cos(u * (log(S / K) + (r - q) * T) + pim) / (pi_ * (u * u + 0.25))
+
+heston_lewis(S, K, T, r, q, v0, kappa, theta, xi, rho, u) =
+  lewis(S, K, T, r, q, u, cr + dr * v0, ci + di * v0)
+  where w = u * u + 0.25
+        br = kappa - 0.5 * rho * xi
+        bi = 0.0 - rho * xi * u
+        -- d = sqrt(b^2 + xi^2 w), principal root
+        pr = br * br - bi * bi + xi * xi * w
+        pi2 = 2.0 * br * bi
+        md = sqrt(pr * pr + pi2 * pi2)
+        der = sqrt(0.5 * (md + pr))
+        dei = 0.5 * pi2 / der
+        -- m = -w / (b + d) = (b - d) / xi^2, and g = (b - d) / (b + d) = xi^2 m / (b + d)
+        sr = br + der
+        si = bi + dei
+        s2 = sr * sr + si * si
+        mr = 0.0 - w * sr / s2
+        mi = w * si / s2
+        gr = xi * xi * (mr * sr + mi * si) / s2
+        gi = xi * xi * (mi * sr - mr * si) / s2
+        -- e = exp(-dT)
+        ee = exp(0.0 - der * T)
+        er = ee * cos(dei * T)
+        ei = 0.0 - ee * sin(dei * T)
+        -- n = 1 - g e, o = 1 - g
+        nr = 1.0 - (gr * er - gi * ei)
+        ni = 0.0 - (gr * ei + gi * er)
+        odr = 1.0 - gr
+        odi = 0.0 - gi
+        n2 = nr * nr + ni * ni
+        -- D = m (1 - e) / n
+        tr = mr * (1.0 - er) + mi * ei
+        ti = mi * (1.0 - er) - mr * ei
+        dr = (tr * nr + ti * ni) / n2
+        di = (ti * nr - tr * ni) / n2
+        -- C = kappa theta (m T - 2 log(n / o) / xi^2)
+        lr = 0.5 * log(n2 / (odr * odr + odi * odi))
+        li = atan2(ni * odr - nr * odi, nr * odr + ni * odi)
+        cr = kappa * theta * (mr * T - 2.0 * lr / (xi * xi))
+        ci = kappa * theta * (mi * T - 2.0 * li / (xi * xi))
+
+merton_lewis(S, K, T, r, q, sigma, lam, muj, sigj, u) =
+  lewis(S, K, T, r, q, u,
+    T * (0.0 - 0.5 * sigma * sigma * w - 0.5 * comp + lam * (jm * cos(u * (muj + 0.5 * sigj * sigj)) - 1.0)),
+    T * (0.0 - u * comp + lam * jm * sin(u * (muj + 0.5 * sigj * sigj))))
+  where w = u * u + 0.25
+        comp = merton_comp(lam, muj, sigj)
+        jm = exp(0.5 * muj + 0.5 * sigj * sigj * (0.25 - u * u))
+
+kou_lewis(S, K, T, r, q, sigma, lam, p, eta1, eta2, u) =
+  lewis(S, K, T, r, q, u,
+    T * (0.0 - 0.5 * sigma * sigma * w - 0.5 * comp
+         + lam * (p * eta1 * a1 / (a1 * a1 + u * u) + (1.0 - p) * eta2 * a2 / (a2 * a2 + u * u) - 1.0)),
+    T * (0.0 - u * comp + lam * u * (p * eta1 / (a1 * a1 + u * u) - (1.0 - p) * eta2 / (a2 * a2 + u * u))))
+  where w = u * u + 0.25
+        comp = kou_comp(lam, p, eta1, eta2)
+        a1 = eta1 - 0.5
+        a2 = eta2 + 0.5
+
+-- 10. Heston as two uncorrelated diffusions, for the forward equation -------------------------------------
+-- y = log(S/F) - (rho/xi) v has no noise in common with v, so its Fokker-Planck operator has no cross term.
+fp_y_mu(v, kappa, theta, xi, rho) = 0.0 - 0.5 * v - rho / xi * ou_mu(v, kappa, theta)
+fp_y_a(v, rho) = 0.5 * (1.0 - rho * rho) * v

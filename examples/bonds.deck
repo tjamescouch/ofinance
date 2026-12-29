@@ -1,0 +1,6 @@
+* A mean-reverting short rate, and options on a zero-coupon bond.
+.model vasicek r0=0.03 kappa=0.4 theta=0.045 sigma=0.012
+ZERO  1 zcb T=5
+CALL  1 bond-call K=0.87 T=1 tau=3
+PUT   1 bond-put  K=0.87 T=1 tau=3
+.end

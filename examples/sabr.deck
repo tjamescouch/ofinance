@@ -1,0 +1,5 @@
+* SABR on a forward. Hagan's expansion prices it; Monte Carlo shows how far off the expansion is.
+.model sabr S0=100 r=0.02 q=0.02 alpha=2.0 beta=0.5 rho=-0.35 nu=0.5
+RISK_C  1 call K=110 T=1
+RISK_P -1 put  K=90  T=1
+.end

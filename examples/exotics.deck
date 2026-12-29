@@ -1,0 +1,8 @@
+* The knock-out dies if spot ever touches B, between the grid points too.
+.model gbm S0=100 r=0.05 q=0.02 sigma=0.2
+KNOCK 1 call K=100 T=1 barrier=up-out B=135
+KIN   1 put  K=100 T=1 barrier=down-in B=85
+ASIAN 1 asian-call K=100 T=1 obs=12
+LOOK  1 lookback-put K=100 T=1
+DIGI 10 digital-call K=110 T=1
+.end

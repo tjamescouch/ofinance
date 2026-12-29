@@ -1,0 +1,15 @@
+* Synthetic quotes with a fault put in: the one-year smile lies under the six-month one near the money.
+.model gbm S0=100 r=0.0 q=0.0 sigma=0.2
+ATM 1 call K=100 T=1
+.quote 0.5  80 0.330
+.quote 0.5  90 0.290
+.quote 0.5 100 0.260
+.quote 0.5 110 0.245
+.quote 0.5 120 0.240
+.quote 1.0  80 0.240
+.quote 1.0  90 0.195
+.quote 1.0 100 0.165
+.quote 1.0 110 0.160
+.quote 1.0 120 0.170
+.calibrate svi
+.end
