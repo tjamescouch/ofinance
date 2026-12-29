@@ -24,10 +24,10 @@ A deck is plain text. `*` or `#` starts a comment line, `;` comments out the res
 | `cev` | `S0 r q sigma beta` | PDE, Monte Carlo |
 | `heston` | `S0 r q v0 kappa theta xi rho` | Fourier integral, PDE, Monte Carlo |
 | `sabr` | `S0 r q alpha beta rho nu` | Hagan's expansion, Monte Carlo |
-| `merton` | `S0 r q sigma lambda muJ sigmaJ` | Fourier integral, Monte Carlo |
-| `kou` | `S0 r q sigma lambda p eta1 eta2` | Fourier integral, Monte Carlo |
-| `vasicek`, `cir` | `r0 kappa theta sigma` | closed form, Monte Carlo |
-| `hullwhite` | `r0 kappa sigma` | closed form, Monte Carlo |
+| `merton` | `S0 r q sigma lambda muJ sigmaJ` | Fourier integral, PDE, Monte Carlo |
+| `kou` | `S0 r q sigma lambda p eta1 eta2` | Fourier integral, PDE, Monte Carlo |
+| `vasicek`, `cir` | `r0 kappa theta sigma` | closed form (not for CIR bond options), PDE, Monte Carlo |
+| `hullwhite` | `r0 kappa sigma` | closed form, PDE, Monte Carlo |
 | `basket` | `r`, with `.asset` and `.corr` | closed form for `exchange`, Monte Carlo |
 
 `S0` defaults to 100, `r` and `q` to 0. `cev` scales its volatility so that `sigma` is the lognormal volatility at `S0`.
@@ -67,7 +67,7 @@ Vega, Vanna and Volga are per 1.00 of volatility, Theta is per year, Rho per 1.0
 SEL2METAL=path/to/sel2metal .venv/bin/python src/live.py
 ```
 
-- **PDE.** Crank–Nicolson in ln S with four backward-Euler half-steps after every kink. Early exercise is solved by policy iteration. Heston uses an alternating-direction scheme on (S, v).
+- **PDE.** Crank–Nicolson in ln S with four backward-Euler half-steps after every kink. Early exercise is solved by policy iteration. Under Merton and Kou the jump integral is explicit, extrapolated to the middle of each step, with jumps past the edge of the grid added exactly. Short rates are solved in r, back from the bond's maturity, without using a bond formula. Heston uses an alternating-direction scheme on (S, v).
 - **Dragging.** Each frame solves only the leg that moved, once, on a coarser grid, and reads both the table and the diagram from that solution. Prices in a frame are within 5e-4 of the full ones, or 5e-3 where Heston needs a grid; the full solve replaces them on release. A simulated leg keeps its last table price until then.
 - **Monte Carlo.** Scrambled Sobol points, Brownian bridge, antithetic pairs and control variates. Heston's variance takes Andersen's quadratic-exponential step, so it is never negative. The Python and JavaScript engines draw the same numbers.
 - **WebGPU** draws the path cloud, its density, VaR and CVaR, in float32; the summary is taken in float64. Prices and Greeks in the table always come from the float64 engines. Without WebGPU, or under SABR, baskets and rates, the CPU draws the paths too, and the page says so.
@@ -80,7 +80,7 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 | Result | Tolerance |
 |---|---|
 | closed forms, Fourier integrals and their Greeks | 1e-7 relative |
-| one-dimensional PDE, American exercise | 5e-4 of the price, or 5e-4 if the price is under 1 |
+| one-dimensional PDE (jumps and short rates included), American exercise | 5e-4 of the price, or 5e-4 if the price is under 1 |
 | Heston PDE | 1e-3, likewise |
 | Monte Carlo | the larger of 3 standard errors and 5e-4 of S0 |
 | American Monte Carlo | not above the price of the same contract with 50 exercise dates; at most 1e-3 below it, beyond 3 standard errors |
@@ -90,10 +90,11 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 - **± covers sampling only.** CEV, SABR, CIR and Heston paths also carry an error from the time step, which shrinks as `steps` grows. That is why the Monte Carlo tolerance has a second term.
 - **American Monte Carlo is a slightly low estimate**, because the fitted exercise rule is not quite the best one. Averaged over six seeds in sixteen GBM, CEV and Heston cases, it was at most 0.06% below the PDE price with the same 50 dates; the rule is fitted on one set of paths and valued on another, so it cannot be biased high. The PDE is the better number wherever both appear.
 - **SABR's closed price is Hagan's expansion**, an approximation. Barriers, lookbacks and early exercise are refused under it.
-- **No PDE for jumps, SABR, short rates or baskets.** Early exercise of knock-ins, and rebates under jumps, are refused.
+- **No PDE for SABR or baskets.** Early exercise of knock-ins, and rebates under jumps, are refused. A barrier option with early exercise is priced by the PDE alone.
+- **The PDE under strong jumps** can miss the 5e-4 tolerance: of 880 random Merton and Kou prices with up to three jumps a year, 875 were within it of the Fourier price, and the worst was 1.3e-3 away.
 - **Gamma, Vanna and Volga by Monte Carlo** are given under `gbm`, and under `cev` and `heston` for calls, puts and digitals that depend only on S at expiry. Under `heston` the volatility derivatives are central differences over 5% of √v0 either side, which adds an error of up to about 0.3%. Vanna and Volga are noisiest when the variance often touches zero: in one such deck Volga's ± was 4% of its value. Barriers, averages and lookbacks have none beyond `gbm`, and the jump models and SABR have none at all.
 - **The lookback formula** needs r ≠ q; otherwise the other engines answer.
-- **Speed.** Measured in a browser on an Apple-silicon Mac, a typical drag frame takes about 1 ms or less with closed forms, 7 ms under Heston, and 3–10 ms with a one-dimensional PDE; American exercise under Heston takes 6 ms in Node. Two cases miss 16 ms: a knock-in under Heston (18 ms in Node), and dragging a leg that only simulation can price, such as an arithmetic Asian (55 ms). The first frame, and any frame that rescales the axis, computes every leg and takes longer.
+- **Speed.** Measured in a browser on an Apple-silicon Mac, a typical drag frame takes about 1 ms or less with closed forms, 7 ms under Heston, and 3–10 ms with a one-dimensional PDE; American exercise under Heston takes 6 ms in Node. American exercise and knock-outs under jumps take 15–24 ms in Node, and a CIR bond option 7 ms. Two other cases miss 16 ms: a knock-in under Heston (18 ms in Node), and dragging a leg that only simulation can price, such as an arithmetic Asian (55 ms). The first frame, and any frame that rescales the axis, computes every leg and takes longer.
 - **Path reweighting** cannot reach further than the paths did. Above the model's own volatility the tails run short: at 120% of it, the top of the slider, the forward was up to 0.1% low in our measurements. The status line gives that error and how many equal paths the weighted ones are worth. It covers equity models and European legs, and its only target is a lognormal law; fitted quotes are not a target yet.
 
 ## Files

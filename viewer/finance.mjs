@@ -147,7 +147,44 @@ function tri(l, d, u, b, x = zeros(b.length)) {
   for (let i = n - 2; i >= 0; i--) x[i] -= c[i] * x[i + 1];
   return x;
 }
+const JUMPS = new Set(['merton', 'kou']), LINE = new Set(['gbm', 'cev', ...JUMPS]);    // LINE: models with a one-dimensional PDE
 const coefs = (m, x) => m.kind === 'cev' ? k.logx_cev(exp(x), m.r, m.q, m.sigma, m.beta, m.S0) : k.logx_gbm(exp(x), m.r, m.q, m.sigma);
+
+// sum over j of w[j] v[i + j], for i below n, on two arrays of real numbers at once: the real and the imaginary part of one
+// transform. v has n + w.length - 1 entries; what wraps around lands outside the n that are kept.
+function correlator(w, n) {
+  let size = 1; while (size < n + w.length - 1) size *= 2;
+  const cos = Float64Array.from({length: size / 2}, (_, i) => Math.cos(2 * Math.PI * i / size)), sin = Float64Array.from({length: size / 2}, (_, i) => Math.sin(2 * Math.PI * i / size));
+  const down = (a, b) => {    // decimation in frequency, which leaves the bits reversed
+    for (let len = size / 2, stride = 1; len; len >>= 1, stride *= 2) for (let s = 0; s < size; s += 2 * len) for (let i = s, t = 0; i < s + len; i++, t += stride) {
+      const j = i + len, x = a[i] - a[j], y = b[i] - b[j]; a[i] += a[j]; b[i] += b[j]; a[j] = x * cos[t] + y * sin[t]; b[j] = y * cos[t] - x * sin[t];
+    }
+  };
+  const back = (a, b) => {    // the inverse, from bits reversed to natural order
+    for (let len = 1, stride = size / 2; len < size; len *= 2, stride >>= 1) for (let s = 0; s < size; s += 2 * len) for (let i = s, t = 0; i < s + len; i++, t += stride) {
+      const j = i + len, x = a[j] * cos[t] - b[j] * sin[t], y = b[j] * cos[t] + a[j] * sin[t]; a[j] = a[i] - x; b[j] = b[i] - y; a[i] += x; b[i] += y;
+    }
+  };
+  const p = zeros(size), q = zeros(size), a = zeros(size), b = zeros(size), last = w.length - 1;
+  for (let j = 0; j <= last; j++) p[j] = w[last - j] / size;
+  down(p, q);
+  return (u, v) => {
+    a.fill(0); b.fill(0); a.set(u); if (v) b.set(v);
+    down(a, b); for (let i = 0; i < size; i++) { const x = a[i] * p[i] - b[i] * q[i]; b[i] = a[i] * q[i] + b[i] * p[i]; a[i] = x; } back(a, b);
+    return [a.subarray(last, last + n), b.subarray(last, last + n)];
+  };
+}
+
+// The law of one log jump on a grid of step h: weights from -n to n steps, exact for a value linear between the nodes, and for
+// the jumps past either end their probability and their mean of e^J.
+function jumpLaw(m, h, most) {
+  const merton = m.kind === 'merton', sj = merton ? max(m.sigmaJ, 1e-9) : 0, reach = merton ? abs(m.muJ) + 8 * sj : 27 / min(m.eta1, m.eta2), n = min(Math.ceil(reach / h) + 1, most);
+  const under = y => (merton ? k.merton_under(y, m.muJ, sj) : k.kou_under(y, m.p, m.eta1, m.eta2))[0], beyond = (y, side) => (merton ? k.merton_beyond(y, m.muJ, sj, side) : k.kou_beyond(y, m.eta1, m.eta2, side))[0];
+  const u = Float64Array.from({length: 2 * n + 3}, (_, i) => under(h * (i - n - 1))), cdf = Float64Array.from({length: 2 * n + 2}, (_, i) => (u[i + 1] - u[i]) / h);    // averaged over each step
+  const above = max(1 - cdf[2 * n + 1], 0), below = max(cdf[0], 0), y = (n + 0.5) * h;
+  const mean = (prob, side) => prob > 1e-10 ? beyond(side * y, side) : exp(side * y);    // a probability this small is mostly rounding, and so would be a mean divided by it
+  return {far: n, law: Float64Array.from({length: 2 * n + 1}, (_, i) => cdf[i + 1] - cdf[i]), above: [above, mean(above, 1)], below: [below, mean(below, -1)]};
+}
 
 function meanPayoff(g, x, h) {
   const phi = phiOf(g), lk = log(g.K), lo = x - h / 2, hi = x + h / 2;
@@ -179,16 +216,31 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   }
   const {r, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg), n = nx;
   let wide = 6.5 * m.sigma * sqrt(T) + abs(m.r - m.q) * T;
-  if (m.kind === 'cev') wide *= 1.6;
+  const jumpy = JUMPS.has(m.kind);
+  if (m.kind === 'cev') wide *= 1.6; else if (jumpy) wide *= guide(m, T)() / m.sigma;
   let lo = min(x0, log(K)) - wide, hi = max(x0, log(K)) + wide;
   const upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', rebate = leg.rebate ?? 0;
   if (upB) hi = log(leg.B); if (dnB) lo = log(leg.B);
   const h = (hi - lo) / n, g = exp(h);
   if (!upB && !dnB) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
   const x = Float64Array.from({length: n + 1}, (_, i) => lo + h * i), S = x.map(exp), N = n - 1;
+  let jumped = null, comp = 0;
+  if (jumpy) {
+    const {far, law, above, below} = jumpLaw(m, h, n), W = [zeros(N + 2 * far), zeros(N + 2 * far)], sums = correlator(law, N), grow = Float64Array.from({length: far + 1}, (_, i) => exp(i * h)), {lambda} = m;
+    comp = above[0] * above[1] + below[0] * below[1] - 1; for (let i = -far; i <= far; i++) comp += law[i + far] * exp(i * h);    // of the weights themselves, so that the grid prices a forward exactly
+    comp *= lambda;
+    jumped = (vs, end) => {    // lambda (E[V(x + J)] - V) for one or two V at once, continued past the ends as below
+      const ends = vs.map((v, e) => {
+        const cu = (v[N - 1] - v[N - 2]) / (1 - 1 / g), cd = (v[1] - v[0]) / (g - 1), up = s => upB ? end : v[N - 1] + cu * (s - 1), dn = s => dnB ? end : v[0] + cd * (s - 1), to = W[e];
+        to.set(v, far); for (let i = 1; i <= far; i++) { to[far - i] = dn(1 / grow[i]); to[far + N - 1 + i] = up(grow[i]); }
+        return [up, dn];
+      }), near = sums(W[0], vs[1] && W[1]);
+      return vs.map((v, e) => { const [up, dn] = ends[e]; return Float64Array.from({length: N}, (_, i) => lambda * (near[e][i] + above[0] * up(S[i + 1] * above[1] / S[N]) + below[0] * dn(S[i + 1] * below[1] / S[1]) - v[i])); });
+    };
+  }
   const ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
   for (let i = 0; i < N; i++) {
-    const [mu, mus, mur, a, as] = coefs(m, x[i + 1]), h2 = h * h, set = (o, l, d, u) => { o[0][i] = l; o[1][i] = d; o[2][i] = u; };
+    const [drift, mus, mur, a, as] = coefs(m, x[i + 1]), mu = drift - comp, h2 = h * h, set = (o, l, d, u) => { o[0][i] = l; o[1][i] = d; o[2][i] = u; };
     set(ops[0], a / h2 - mu / (2 * h), -2 * a / h2 - r, a / h2 + mu / (2 * h));
     set(ops[1], as / h2 - mus / (2 * h), -2 * as / h2, as / h2 + mus / (2 * h));
     set(ops[2], -mur / (2 * h), -1, mur / (2 * h));
@@ -212,9 +264,13 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
     steps.at(-1)[2] = s < T - 1e-12; last = s;
   }
   const keep = [[0, V]], boundary = [], l = zeros(N), d = zeros(N), u = zeros(N), L = zeros(N), Di = zeros(N), U = zeros(N), R = zeros(N), act = new Uint8Array(N);
-  let tau = 0;
+  let tau = 0, before = null, since = 0;
   for (const [dt, th, exercise] of steps) {
-    const old = V, rhs = V.slice(), w = dt * th;
+    const old = V, rhs = V.slice(), w = dt * th; let push = null;
+    if (jumpy) {    // the integral is explicit, at the middle of the step by extrapolation, so each step stays tridiagonal
+      const now = [V, ...tang], c = before && th < 1 ? dt / 2 / since : 0, [mid, ...mids] = now.map((v, e) => c ? v.map((a, i) => a + c * (a - before[e][i])) : v); push = [...jumped([mid], rebate), ...jumped(mids, 0)];
+      before = exercise ? null : now; since = dt; for (let i = 0; i < N; i++) rhs[i] += dt * push[0][i];
+    }
     if (th < 1) addTimes(rhs, A, V, dt * (1 - th));
     for (let i = 0; i < N; i++) { rhs[i] += w * A[3][i]; l[i] = -w * A[0][i]; d[i] = 1 - w * A[1][i]; u[i] = -w * A[2][i]; }
     if (!american) V = tri(l, d, u, rhs);
@@ -233,7 +289,7 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
       for (let i = 0; i < N; i++) V[i] = max(V[i], intr[i]);
     }
     tang = dA.map((D, j) => {
-      const t = tang[j].slice();
+      const t = tang[j].slice(); if (push) for (let i = 0; i < N; i++) t[i] += dt * push[j + 1][i];
       addTimes(t, D, V, w);
       if (th < 1) { addTimes(t, A, tang[j], dt * (1 - th), false); addTimes(t, D, old, dt * (1 - th)); }
       if (!american) return tri(l, d, u, t);
@@ -247,9 +303,10 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   }
   const full = (v, end) => { const o = zeros(n + 1); o.set(v, 1); o[0] = dnB ? end : v[0] * (1 + 1 / g) - v[1] / g; o[n] = upB ? end : v[N - 1] * (1 + g) - v[N - 2] * g; return o; };
   const W = full(V, rebate), [vs, vr] = tang.map(t => full(t, 0));
+  const leap = jumpy ? jumped([V], rebate)[0] : null, inner = x.subarray(1, n);
   const read = s => {
-    const y = log(s), [p, px, pxx] = [0, 1, 2].map(e => at(x, W, y, h, e)), [mu, , , a] = coefs(m, y);
-    const o = {PV: p, Delta: px / s, Gamma: (pxx - px) / (s * s), Vega: at(x, vs, y, h, 0), Rho: at(x, vr, y, h, 0), Theta: -(a * pxx + mu * px - r * p)};
+    const y = log(s), [p, px, pxx] = [0, 1, 2].map(e => at(x, W, y, h, e)), [drift, , , a] = coefs(m, y), mu = drift - comp;
+    const o = {PV: p, Delta: px / s, Gamma: (pxx - px) / (s * s), Vega: at(x, vs, y, h, 0), Rho: at(x, vr, y, h, 0), Theta: -(a * pxx + mu * px - r * p) - (leap ? at(inner, leap, y, h, 0) : 0)};
     if (american && phi * (s - K) >= p - 1e-10) o.Theta = 0;
     return o;
   };
@@ -351,9 +408,53 @@ export function pde2d(m, leg, nx = 440, nv = 80, nt = 100) {
   return {...read(S0), read};
 }
 
+// Short rates: backwards from 1 at the bond's maturity, through the option's payoff at T, to today, without any bond formula.
+// Hull-White is solved in x = r - shift(t). The derivatives in sigma and in a parallel shift of the rate are carried along.
+// `upto` widens the grid to a rate that `read` will be asked for.
+export function pdeRates(m, leg, nx = 800, nt = 400, upto = 0) {
+  const {kind, r0, kappa, sigma} = m, {T} = leg, hw = kind === 'hullwhite', tau = leg.kind === 'zcb' ? 0 : leg.tau, x0 = hw ? 0 : r0, theta = hw ? 0 : m.theta, spread = (1 - exp(-2 * kappa * (T + tau))) / (2 * kappa);
+  const top = max(x0, theta, hw ? 0 : upto), sd = sigma * sqrt(spread), cir = kind === 'cir', lo = cir ? 0 : min(x0, theta) - 7 * sd, hi = cir ? top + 8 * sigma * sqrt(top * spread) + 15 * sigma ** 2 * spread : top + 7 * sd;
+  const n = nx, h = (hi - lo) / n, N = n + 1, x = Float64Array.from({length: N}, (_, i) => lo + h * i), gen = cir ? k.cir_gen : k.ou_gen, [l, d, u, ls, ds] = [0, 1, 2, 3, 4].map(() => zeros(N));
+  for (let i = 0; i < N; i++) { const [mu, a, as] = gen(x[i], kappa, theta, sigma), h2 = h * h; l[i] = a / h2 - mu / (2 * h); d[i] = -2 * a / h2 - x[i]; u[i] = a / h2 + mu / (2 * h); ls[i] = as / h2; ds[i] = -2 * as / h2; }
+  const m0 = gen(x[0], kappa, theta, sigma)[0] / h, m1 = gen(x[n], kappa, theta, sigma)[0] / h;    // no curvature at the ends; at r = 0 the CIR equation has none anyway
+  l[0] = 0; d[0] = -m0 - x[0]; u[0] = m0; l[n] = -m1; d[n] = m1 - x[n]; u[n] = 0; ls[0] = ds[0] = ls[n] = ds[n] = 0;
+  const A = [zeros(N), zeros(N), zeros(N)];
+  const back = (V, tang, start, end, steps) => {
+    const dt = (start - end) / steps; let t = start;
+    for (let j = 0; j < steps + 2; j++) {
+      const w = j < 4 ? dt / 2 : dt, th = j < 4 ? 1 : 0.5, [s, sSig] = hw ? k.hw_shift(t - w / 2, r0, kappa, sigma) : [0, 0], e = w * (1 - th), old = V;
+      for (let i = 0; i < N; i++) { A[0][i] = -w * th * l[i]; A[1][i] = 1 - w * th * (d[i] - s); A[2][i] = -w * th * u[i]; }
+      const forth = v => { const b = zeros(N); for (let i = 0; i < N; i++) b[i] = v[i] + e * ((i ? l[i] * v[i - 1] : 0) + (d[i] - s) * v[i] + (i < n ? u[i] * v[i + 1] : 0)); return b; };
+      V = tri(...A, forth(old));
+      const half = zeros(N), bs = forth(tang[0]), br = forth(tang[1]); for (let i = 0; i < N; i++) half[i] = w * th * V[i] + e * old[i];
+      for (let i = 0; i < N; i++) { bs[i] += (i ? ls[i] * half[i - 1] : 0) + (ds[i] - sSig) * half[i] + (i < n ? ls[i] * half[i + 1] : 0); br[i] -= half[i]; }
+      tang = [tri(...A, bs), tri(...A, br)];
+      t -= w;
+    }
+    return [V, tang];
+  };
+  let V = zeros(N).fill(1), tang = [zeros(N), zeros(N)];
+  if (tau) {
+    const [B, dB] = back(V, tang, T + tau, T, max(20, Math.trunc(nt / 2))), phi = phiOf(leg), part = zeros(N);
+    V = B.map((b, i) => {    // the payoff averaged over each cell, across which B is all but straight
+      const slope = max(abs(i ? i < n ? (B[i + 1] - B[i - 1]) / 2 : b - B[i - 1] : B[1] - b) / 2, 1e-300), c = phi * (b - leg.K); part[i] = min(max((c + slope) / (2 * slope), 0), 1);
+      return part[i] < 1 ? part[i] ** 2 * slope : c;
+    });
+    tang = dB.map(g => g.map((v, i) => phi * part[i] * v));
+  }
+  [V, tang] = back(V, tang, T, 0, nt);
+  const read = r => {
+    const PV = at(x, V, r, h, 0), Vega = at(x, tang[0], r, h, 0); if (hw) return {PV, Vega, Rho: at(x, tang[1], r, h, 0)};
+    const [mu, a] = gen(r, kappa, theta, sigma), Rho = at(x, V, r, h, 1), Gamma = at(x, V, max(r, x[5]), h, 2);    // the one-sided difference at r = 0 is first order, which shows in the curvature of the few nodes beside it
+    return {PV, Vega, Rho, Gamma, Theta: -(a * Gamma + mu * Rho - r * PV)};    // r0 is the state itself, and the law does not change with time
+  };
+  return {...read(x0), read};
+}
+
 export function pde(m, g, o = DEFAULTS.pde, surface = false) {
+  if (RATES.has(m.kind)) return pdeRates(m, g, Math.trunc(o.nx), Math.trunc(o.nt));
   if (!VANILLA.has(g.kind)) return null;
-  if (m.kind === 'gbm' || m.kind === 'cev') return pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), surface);
+  if (LINE.has(m.kind)) return pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), surface);
   return m.kind === 'heston' && g.kind !== 'forward' ? pde2d(m, g) : null;
 }
 
@@ -891,7 +992,7 @@ export function price(deck, mc = monteCarlo(deck)) {
 
 // Value and Greeks of one leg across spots, for the payoff diagram. `solve` gives the PDE solution they are all read from.
 export function profile(deck, g, spots, solve = () => pde(deck.model, g, {nx: 600, nt: 200}, true), paths = 2048) {
-  const m = deck.model, grid_ = VANILLA.has(g.kind) && ['gbm', 'cev', 'heston'].includes(m.kind);
+  const m = deck.model, grid_ = VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston');
   let solved = null;
   return spots.map(S0 => {
     const at0 = {...m, S0, ...(m.kind === 'cev' ? {sigma: m.sigma * (S0 / m.S0) ** (m.beta - 1)} : {})}, dead = 'B' in g && (g.barrier[0] === 'u' ? S0 >= g.B : S0 <= g.B);
@@ -1081,7 +1182,7 @@ export function valueSurface(m, g, nx = 48, nt = 32) {
   const {S0} = m, sd = m.sigma ?? sqrt(m.v0 ?? 0.04), wide = 2.5 * sd * sqrt(g.T), marks = [S0, g.K ?? S0, g.B ?? S0], lo = min(...marks) * exp(-wide), hi = max(...marks) * exp(wide);
   let a = lo, b = hi; if (g.barrier?.endsWith('out')) { if (g.barrier[0] === 'u') b = g.B; else a = g.B; }
   const S = Array.from({length: nx + 1}, (_, i) => a + (b - a) * i / nx), t = Array.from({length: nt + 1}, (_, i) => g.T * i / nt);
-  if ((m.kind === 'gbm' || m.kind === 'cev') && VANILLA.has(g.kind) && !g.barrier?.endsWith('in')) {
+  if (LINE.has(m.kind) && VANILLA.has(g.kind) && !g.barrier?.endsWith('in')) {
     const r = pde1d(m, g, 500, 200, true), rows = t.map(when => { let k0 = 0; r.t.forEach((v, i) => { if (abs(v - when) < abs(r.t[k0] - when)) k0 = i; }); const V = r.V[k0]; return S.map(s => { const y = log(s), d1 = at(r.x, V, y, r.h, 1), d2 = at(r.x, V, y, r.h, 2); return [at(r.x, V, y, r.h, 0), d1 / s, (d2 - d1) / (s * s)]; }); });
     return {S, t, PV: rows.map(w => w.map(e => e[0])), Delta: rows.map(w => w.map(e => e[1])), Gamma: rows.map(w => w.map(e => e[2])), boundary: r.boundary ?? null, by: 'Crank-Nicolson PDE'};
   }
@@ -1102,7 +1203,7 @@ export function axis(deck) {
 }
 
 // Every leg's value and Greeks along that axis. Legs that cost more than a formula are computed on fewer points and joined up.
-const FULL = {points: 121, simulated: 31, paths: 2048, fourier: 1, solve: undefined, keep: (key, make) => make()};
+const FULL = {points: 121, simulated: 31, paths: 2048, fourier: 1, nx: 800, nt: 400, solve: undefined, keep: (key, make) => make()};
 export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}), o = FULL) {
   const {model: m, legs, assets} = deck, ax = axis(deck), marks = [ax.at], rate = RATES.has(m.kind);
   for (const g of legs) { const f = ax.of(g); if (f && g.K) marks.push(f.x(g.K)); if (g.B) marks.push(g.B); }
@@ -1110,8 +1211,8 @@ export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}),
   const {lo: from, hi: to} = round(lo, hi, 10), low = max(from, rate && m.kind !== 'cir' ? -1 : 1e-3 * ax.at), across = n => Array.from({length: n}, (_, i) => low + (to - low) * i / (n - 1)), x = across(points);
   const out = {axis: ax.name, at: ax.at, x, lo: from, hi: to, legs: {}};
   const curve = g => {
-    const formula = closed(m, g, assets, deck.corr), sim = !formula && !VANILLA.has(g.kind), n = sim ? o.simulated : formula && FOURIER.has(m.kind) ? (points - 1) / o.fourier + 1 : points, at_ = across(n);
-    const got = !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2).legs[g.name]; });
+    const formula = closed(m, g, assets, deck.corr), sim = !formula && !VANILLA.has(g.kind) && !rate, n = sim ? o.simulated : formula && FOURIER.has(m.kind) ? (points - 1) / o.fourier + 1 : points, at_ = across(n);
+    const got = m.kind === 'cir' && g.tau ? at_.map(pdeRates(m, g, o.nx, o.nt, to).read) : !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2).legs[g.name]; });
     if (m.kind === 'basket') { const B = assets.reduce((c, a) => c + a.w * a.S0, 0); for (const r of got) r.Delta = assets.reduce((c, a, i) => c + (r['Delta' + (i + 1)] ?? (i ? NaN : r.Delta)) * a.S0 / B, 0); }    // along the axis every asset moves together
     const h = (to - low) / (n - 1);
     return Object.fromEntries(NAMES.map(k_ => {
@@ -1135,7 +1236,7 @@ export function frame(deck, memo = new Map(), round = undefined) {
   const keep = (key, make) => { const v = now.get(key) ?? memo.get(key) ?? make(); now.set(key, v); return v; };
   const solve = ({name, qty, ...law}) => keep(JSON.stringify(['solution', m, law]), () => m.kind === 'heston' ? pde2d(m, law, ...DRAG.heston) : pde(m, law, DRAG, true));
   for (const g of deck.legs) {
-    const best = closed(m, g, assets, corr) ?? (VANILLA.has(g.kind) && ['gbm', 'cev', 'heston'].includes(m.kind) ? solve(g).read(m.S0) : null);
+    const best = closed(m, g, assets, corr) ?? (RATES.has(m.kind) ? solve(g) : VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston') ? solve(g).read(m.S0) : null);
     if (best) legs[g.name] = best;
   }
   const drawn = book(deck, DRAG.points, round, {...DRAG, solve, keep});

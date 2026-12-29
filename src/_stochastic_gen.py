@@ -723,6 +723,96 @@ def kou_comp(lam, p, eta1, eta2):
     return (t9, t8,)
 
 
+def merton_under(y, muj, sigj):
+    t0 = y - muj
+    t1 = t0 / sigj
+    t2 = t1 / 1.4142135623730951
+    t3 = erf(t2)
+    t4 = 1.0 + t3
+    t5 = 0.5 * t4
+    t6 = t5 * t0
+    t7 = sigj * sigj
+    t8 = 1.0 / sigj
+    t9 = t8 / 1.4142135623730951
+    t10 = t2 * t2
+    t11 = -t10
+    t12 = np.exp(t11)
+    t13 = 1.1283791670955126 * t12
+    t14 = t9 * t13
+    t15 = 0.5 * t14
+    t16 = t7 * t15
+    t17 = t6 + t16
+    return (t17,)
+
+
+def kou_under(y, p, eta1, eta2):
+    t0 = np.where(y < 0.0, 1.0, 0.0)
+    t1 = 1.0 - p
+    t2 = t0 * t1
+    t3 = np.minimum(y, 0.0)
+    t4 = t3 * eta2
+    t5 = np.exp(t4)
+    t6 = t2 * t5
+    t7 = t6 / eta2
+    t8 = np.where(0.0 <= y, 1.0, 0.0)
+    t9 = p / eta1
+    t10 = y - t9
+    t11 = t1 / eta2
+    t12 = t10 + t11
+    t13 = np.maximum(y, 0.0)
+    t14 = t13 * eta1
+    t15 = -t14
+    t16 = np.exp(t15)
+    t17 = t16 * p
+    t18 = t17 / eta1
+    t19 = t12 + t18
+    t20 = t8 * t19
+    t21 = t7 + t20
+    return (t21,)
+
+
+def merton_beyond(y, muj, sigj, side):
+    t0 = 0.5 * sigj
+    t1 = t0 * sigj
+    t2 = t1 + muj
+    t3 = np.exp(t2)
+    t4 = sigj * sigj
+    t5 = t4 + muj
+    t6 = t5 - y
+    t7 = t6 * side
+    t8 = t7 / sigj
+    t9 = t8 / 1.4142135623730951
+    t10 = erf(t9)
+    t11 = 1.0 + t10
+    t12 = t11 * 0.5
+    t13 = t3 * t12
+    t14 = muj - y
+    t15 = t14 * side
+    t16 = t15 / sigj
+    t17 = t16 / 1.4142135623730951
+    t18 = erf(t17)
+    t19 = 1.0 + t18
+    t20 = t19 * 0.5
+    t21 = np.maximum(t20, 1e-300)
+    t22 = t13 / t21
+    return (t22,)
+
+
+def kou_beyond(y, eta1, eta2, side):
+    t0 = np.exp(y)
+    t1 = np.where(0.0 < side, 1.0, 0.0)
+    t2 = t1 * eta1
+    t3 = eta1 - 1.0
+    t4 = t2 / t3
+    t5 = np.where(side <= 0.0, 1.0, 0.0)
+    t6 = t5 * eta2
+    t7 = 1.0 + eta2
+    t8 = t6 / t7
+    t9 = t4 + t8
+    t10 = t9 * t0
+    return (t10,)
+
+
 def merton_J(n, muj, sigj, zj):
     t0 = muj * n
     t1 = np.sqrt(n)
@@ -855,7 +945,10 @@ def hw_shift(t, f0, kappa, sigma):
     t7 = t1 * t6
     t8 = t6 * t7
     t9 = t8 + f0
-    return (t9,)
+    t10 = t0 + t0
+    t11 = t6 * t10
+    t12 = t6 * t11
+    return (t9, t12,)
 
 
 def milstein(S, sigma, beta, Sref, v, xi):
@@ -901,6 +994,30 @@ def milstein(S, sigma, beta, Sref, v, xi):
     t39 = t38 * sigma
     t40 = t35 * t39
     return (t12, t27, t30, t5, t11, t15, t26, t40, t34, t39,)
+
+
+def ou_gen(x, kappa, theta, sigma):
+    t0 = theta - x
+    t1 = t0 * kappa
+    t2 = 0.5 * sigma
+    t3 = t2 * sigma
+    t4 = t2 + t2
+    return (t1, t3, t4,)
+
+
+def cir_gen(x, kappa, theta, sigma):
+    t0 = theta - x
+    t1 = t0 * kappa
+    t2 = np.maximum(x, 1e-12)
+    t3 = np.sqrt(t2)
+    t4 = t3 * sigma
+    t5 = 0.5 * t4
+    t6 = t5 * t4
+    t7 = 0.5 * t3
+    t8 = t7 * t4
+    t9 = t5 * t3
+    t10 = t8 + t9
+    return (t1, t6, t10,)
 
 
 def var_gen(v, kappa, theta, xi):

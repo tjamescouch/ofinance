@@ -721,6 +721,96 @@ export function kou_comp(lam, p, eta1, eta2) {
   return [t9, t8];
 }
 
+export function merton_under(y, muj, sigj) {
+  const t0 = y - muj;
+  const t1 = t0 / sigj;
+  const t2 = t1 / 1.4142135623730951;
+  const t3 = erf(t2);
+  const t4 = 1.0 + t3;
+  const t5 = 0.5 * t4;
+  const t6 = t5 * t0;
+  const t7 = sigj * sigj;
+  const t8 = 1.0 / sigj;
+  const t9 = t8 / 1.4142135623730951;
+  const t10 = t2 * t2;
+  const t11 = -t10;
+  const t12 = Math.exp(t11);
+  const t13 = 1.1283791670955126 * t12;
+  const t14 = t9 * t13;
+  const t15 = 0.5 * t14;
+  const t16 = t7 * t15;
+  const t17 = t6 + t16;
+  return [t17];
+}
+
+export function kou_under(y, p, eta1, eta2) {
+  const t0 = y < 0.0 ? 1 : 0;
+  const t1 = 1.0 - p;
+  const t2 = t0 * t1;
+  const t3 = Math.min(y, 0.0);
+  const t4 = t3 * eta2;
+  const t5 = Math.exp(t4);
+  const t6 = t2 * t5;
+  const t7 = t6 / eta2;
+  const t8 = 0.0 <= y ? 1 : 0;
+  const t9 = p / eta1;
+  const t10 = y - t9;
+  const t11 = t1 / eta2;
+  const t12 = t10 + t11;
+  const t13 = Math.max(y, 0.0);
+  const t14 = t13 * eta1;
+  const t15 = -t14;
+  const t16 = Math.exp(t15);
+  const t17 = t16 * p;
+  const t18 = t17 / eta1;
+  const t19 = t12 + t18;
+  const t20 = t8 * t19;
+  const t21 = t7 + t20;
+  return [t21];
+}
+
+export function merton_beyond(y, muj, sigj, side) {
+  const t0 = 0.5 * sigj;
+  const t1 = t0 * sigj;
+  const t2 = t1 + muj;
+  const t3 = Math.exp(t2);
+  const t4 = sigj * sigj;
+  const t5 = t4 + muj;
+  const t6 = t5 - y;
+  const t7 = t6 * side;
+  const t8 = t7 / sigj;
+  const t9 = t8 / 1.4142135623730951;
+  const t10 = erf(t9);
+  const t11 = 1.0 + t10;
+  const t12 = t11 * 0.5;
+  const t13 = t3 * t12;
+  const t14 = muj - y;
+  const t15 = t14 * side;
+  const t16 = t15 / sigj;
+  const t17 = t16 / 1.4142135623730951;
+  const t18 = erf(t17);
+  const t19 = 1.0 + t18;
+  const t20 = t19 * 0.5;
+  const t21 = Math.max(t20, 1e-300);
+  const t22 = t13 / t21;
+  return [t22];
+}
+
+export function kou_beyond(y, eta1, eta2, side) {
+  const t0 = Math.exp(y);
+  const t1 = 0.0 < side ? 1 : 0;
+  const t2 = t1 * eta1;
+  const t3 = eta1 - 1.0;
+  const t4 = t2 / t3;
+  const t5 = side <= 0.0 ? 1 : 0;
+  const t6 = t5 * eta2;
+  const t7 = 1.0 + eta2;
+  const t8 = t6 / t7;
+  const t9 = t4 + t8;
+  const t10 = t9 * t0;
+  return [t10];
+}
+
 export function merton_J(n, muj, sigj, zj) {
   const t0 = muj * n;
   const t1 = Math.sqrt(n);
@@ -853,7 +943,10 @@ export function hw_shift(t, f0, kappa, sigma) {
   const t7 = t1 * t6;
   const t8 = t6 * t7;
   const t9 = t8 + f0;
-  return [t9];
+  const t10 = t0 + t0;
+  const t11 = t6 * t10;
+  const t12 = t6 * t11;
+  return [t9, t12];
 }
 
 export function milstein(S, sigma, beta, Sref, v, xi) {
@@ -899,6 +992,30 @@ export function milstein(S, sigma, beta, Sref, v, xi) {
   const t39 = t38 * sigma;
   const t40 = t35 * t39;
   return [t12, t27, t30, t5, t11, t15, t26, t40, t34, t39];
+}
+
+export function ou_gen(x, kappa, theta, sigma) {
+  const t0 = theta - x;
+  const t1 = t0 * kappa;
+  const t2 = 0.5 * sigma;
+  const t3 = t2 * sigma;
+  const t4 = t2 + t2;
+  return [t1, t3, t4];
+}
+
+export function cir_gen(x, kappa, theta, sigma) {
+  const t0 = theta - x;
+  const t1 = t0 * kappa;
+  const t2 = Math.max(x, 1e-12);
+  const t3 = Math.sqrt(t2);
+  const t4 = t3 * sigma;
+  const t5 = 0.5 * t4;
+  const t6 = t5 * t4;
+  const t7 = 0.5 * t3;
+  const t8 = t7 * t4;
+  const t9 = t5 * t3;
+  const t10 = t8 + t9;
+  return [t1, t6, t10];
 }
 
 export function var_gen(v, kappa, theta, xi) {
