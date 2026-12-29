@@ -12,7 +12,11 @@ GBM = ".model gbm S0=100 r=0.04 q=0.01 sigma=0.25\nA 1 call K=100 T=1\n"
 GPU = {"gbm": GBM, "cev": ".model cev S0=100 r=0.03 q=0.01 sigma=0.2 beta=0.5\nA 1 call K=100 T=1\n",
        "heston": ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 call K=100 T=1\n",
        "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 muJ=-0.1 sigmaJ=0.15\nA 1 call K=100 T=1\n",
-       "kou": ".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5\nA 1 call K=100 T=1\n"}
+       "kou": ".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5\nA 1 call K=100 T=1\n",
+       "sabr": ".model sabr S0=100 r=0.03 q=0.01 alpha=0.8 beta=0.7 rho=-0.3 nu=0.4\nA 1 call K=100 T=1\n",
+       "vasicek": ".model vasicek r0=0.03 kappa=0.4 theta=0.045 sigma=0.012\nA 1 zcb T=2\n", "cir": ".model cir r0=0.03 kappa=0.4 theta=0.045 sigma=0.08\nA 1 zcb T=2\n",
+       "hullwhite": ".model hullwhite r0=0.03 kappa=0.1 sigma=0.01\nA 1 zcb T=2\n",
+       "basket": ".model basket r=0.03\n.asset X S0=100 q=0.01 sigma=0.2 w=1\n.asset Y S0=95 q=0.02 sigma=0.25 w=2\n.asset Z S0=90 sigma=0.3 w=0.5\n.corr X Y 0.5\n.corr Y Z -0.3\nA 1 basket-call K=335 T=1\n"}
 
 
 @pytest.fixture(scope="module")
@@ -81,13 +85,16 @@ def test_a_share_link_opens_the_same_deck(page):
 
 
 def test_webgpu_paths_are_float64s():
-    out = chrome.run({k: {"deck": t, "density": k in ("gbm", "cev", "heston")} for k, t in GPU.items()})
+    out = chrome.run({k: {"deck": t, "density": k in ("gbm", "cev", "heston", "vasicek", "cir")} for k, t in GPU.items()})
     if not out["adapter"]:
         assert not os.environ.get("OFINANCE_REQUIRE_GPU"), "no WebGPU adapter"
         pytest.skip("no WebGPU adapter")
     for name, r in out["results"].items():
         assert "error" not in r, r
         assert r["median"] < 1e-5 and r["p99"] < 1e-3, (name, r["median"], r["p99"])
+        assert r["start"][0] == pytest.approx(r["start"][1], rel=1e-6)
+        if not r["cpu"]:    # rates and baskets take no summary from the paths
+            continue
         for a, b in zip(r["gpu"]["martingale"], r["cpu"]["martingale"]):
             assert a == pytest.approx(b, abs=1e-4)
         assert r["gpu"]["VaR99"] == pytest.approx(r["cpu"]["VaR99"], rel=1e-3)

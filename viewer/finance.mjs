@@ -934,10 +934,32 @@ export function lsm(m, g, steps, N, seed) {
   return res;
 }
 
+export function cholesky(corr) {
+  const L = corr.map(r => zeros(r.length));
+  for (let i = 0; i < L.length; i++) for (let j = 0; j <= i; j++) { let s = corr[i][j]; for (let e = 0; e < j; e++) s -= L[i][e] * L[j][e]; L[i][j] = i === j ? sqrt(max(s, 0)) : L[j][j] > 1e-8 ? s / L[j][j] : 0; }
+  return L;
+}
+function walk({model: {r}, assets, corr}, t, z) {    // every asset of a basket at every time
+  const L = cholesky(corr), N = z[0][0].length;
+  return assets.map((a, e) => { const path = [zeros(N).fill(a.S0)]; for (let i = 0; i < t.length - 1; i++) path.push(path[i].map((s, p) => { let w = 0; for (let f = 0; f <= e; f++) w += L[e][f] * z[f][i][p]; return k.gbm_step(s, r, a.q, a.sigma, t[i + 1] - t[i], w)[0]; })); return path; });
+}
+
+// The paths the page draws, on every date of t: S, or the basket's value, or the short rate.
+export function paths(deck, t, dr = new Draws(deck.mc.paths, deck.mc.seed)) {
+  const {model: m, assets} = deck, {N} = dr, n = t.length - 1;
+  if (m.kind === 'basket') { const S = walk(deck, t, brownian(dr, t, assets.length)); return {t, S: t.map((_, i) => { const o = zeros(N); assets.forEach((a, e) => { const s = S[e][i]; for (let p = 0; p < N; p++) o[p] += a.w * s[p]; }); return o; })}; }
+  if (!RATES.has(m.kind)) return simulate(m, t, dr);
+  const hw = m.kind === 'hullwhite', theta = hw ? 0 : m.theta, z = brownian(dr, t, 1)[0], x = [zeros(N).fill(hw ? 0 : m.r0)];
+  for (let i = 0; i < n; i++) {
+    const a = x[i], b = x[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[i];
+    if (m.kind === 'cir') for (let p = 0; p < N; p++) b[p] = k.qe_step(a[p], m.kappa, theta, m.sigma, dt, w[p])[0]; else for (let p = 0; p < N; p++) { const [mean, sd] = k.ou_step(a[p], m.kappa, theta, m.sigma, dt); b[p] = mean + sd * w[p]; }
+  }
+  return {t, S: hw ? x.map((a, i) => { const s = k.hw_shift(t[i], m.r0, m.kappa, m.sigma)[0]; return a.map(e => e + s); }) : x};
+}
+
 function mcBasket(deck, dr) {
-  const {model: {r}, assets: A, legs, corr} = deck, d = A.length, {N} = dr, L = corr.map(() => zeros(d)), t = [0, ...new Set(legs.map(g => g.T))].sort((a, b) => a - b), z = brownian(dr, t, d);
-  for (let i = 0; i < d; i++) for (let j = 0; j <= i; j++) { let s = corr[i][j]; for (let e = 0; e < j; e++) s -= L[i][e] * L[j][e]; L[i][j] = i === j ? sqrt(max(s, 0)) : L[j][j] > 1e-8 ? s / L[j][j] : 0; }
-  const S = A.map((a, e) => { const path = [zeros(N).fill(a.S0)]; for (let i = 0; i < t.length - 1; i++) path.push(path[i].map((s, p) => { let w = 0; for (let f = 0; f <= e; f++) w += L[e][f] * z[f][i][p]; return k.gbm_step(s, r, a.q, a.sigma, t[i + 1] - t[i], w)[0]; })); return path; });
+  const {model: {r}, assets: A, legs, corr} = deck, d = A.length, {N} = dr, t = [0, ...new Set(legs.map(g => g.T))].sort((a, b) => a - b), z = brownian(dr, t, d);
+  const S = walk(deck, t, z);
   const out = {legs: {}, paths: N}, total = zeros(N);
   for (const g of legs) {
     const j = index(t, g.T), D = exp(-r * g.T), X = A.map((a, e) => S[e][j].map(s => a.w * s)), y = zeros(N), dX = A.map(() => zeros(N)), phi = phiOf(g);
@@ -950,7 +972,6 @@ function mcBasket(deck, dr) {
     const ctl = A.map((a, e) => X[e].map(x => D * x - a.w * a.S0 * exp(-a.q * g.T))), [PV, se] = estimate(y, ctl), res = out.legs[g.name] = {PV, se};
     A.forEach((a, e) => { [res['Delta' + (e + 1)], res[`Delta${e + 1}_se`]] = estimate(X[e].map((x, p) => D * dX[e][p] * x / a.S0), ctl); });
   }
-  out.cloud = {t, S: S[0]};
   return Object.assign(out, tail(total));
 }
 
@@ -973,7 +994,6 @@ function mcRates(deck, dr) {
     const [PV, se] = estimate(y, ctl); out.legs[g.name] = {PV, se};
     for (let p = 0; p < N; p++) total[p] += g.qty * y[p];
   }
-  out.cloud = {t, S: x.map((a, i) => hw ? a.map(e => e + k.hw_shift(t[i], r0, kappa, sigma)[0]) : a)};
   return Object.assign(out, tail(total));
 }
 
@@ -985,7 +1005,7 @@ export function price(deck, mc = monteCarlo(deck)) {
     if (res.pde) { delete res.pde.read; delete res.pde.plain; }
     res.best = res.closed ?? res.pde ?? res.mc; out.legs[g.name] = res;
   }
-  if (mc) { const {legs: _, cloud: __, ...rest} = mc; out.mc = rest; }
+  if (mc) { const {legs: _, ...rest} = mc; out.mc = rest; }
   out.total = Object.fromEntries(NAMES.map(n => [n, deck.legs.reduce((s, g) => s + g.qty * (out.legs[g.name].best?.[n] ?? NaN), 0)]));
   return out;
 }

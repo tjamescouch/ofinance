@@ -2,7 +2,7 @@
 import * as f from './finance.mjs';
 import {parse, Refused, RATES} from './deck.mjs';
 import {divisions} from './plot.mjs';
-import {MODELS, openGpu, simulateOnGpu} from './gpu.mjs';
+import {openGpu, simulateOnGpu} from './gpu.mjs';
 
 const memo = new Map();
 let latest = 0, wanted = 'payoff', gpu, tilt = null, drawn = null;    // tilt: the volatility to reweight to, as a share of the model's own; drawn: the last paths
@@ -41,7 +41,7 @@ async function run({id, text, view, leg, quick}) {
   while (left.size) {
     await breathe(); if (latest !== id) return;
     const stage = left.has(wanted) ? wanted : [...left][0]; left.delete(stage);
-    if (stage === 'mc') { if (deck.legs.length) { const s = performance.now(), {cloud: _, ...mc} = f.monteCarlo(deck); post(id, 'mc', {mc, ms: performance.now() - s}); } } else await stages[stage]();
+    if (stage === 'mc') { if (deck.legs.length) { const s = performance.now(), mc = f.monteCarlo(deck); post(id, 'mc', {mc, ms: performance.now() - s}); } } else await stages[stage]();
   }
   post(id, 'done', {ms: performance.now() - t0});
 }
@@ -58,19 +58,16 @@ async function cloud(id, deck) {
   const {model: m, legs, mc} = deck, t0 = performance.now();
   if (!legs.length) return post(id, 'cloud', {refused: 'the deck has no legs, so there is no horizon to simulate to'});
   let sim, by = 'float64 CPU, Sobol + antithetic', summary = null, why = '';
-  if (RATES.has(m.kind) || m.kind === 'basket') sim = f.monteCarlo(deck).cloud;
-  else {
-    const t = f.grid(m, legs, Math.trunc(mc.steps), true);
-    if (MODELS.has(m.kind)) try {
-      gpu ??= await openGpu() ?? undefined;
-      if (gpu) { gpu.lost.then(() => { gpu = undefined; }); sim = await simulateOnGpu(gpu, m, t, mc.paths, mc.seed); by = `WebGPU ${gpu.label ?? ''}`.trim(); } else why = 'WebGPU is unavailable here';
-    } catch (e) { why = `WebGPU failed (${e.message.split('\n')[0]})`; gpu = undefined; } else why = `${m.kind} has no GPU kernel`;
-    sim ??= f.simulate(m, t, new f.Draws(mc.paths, mc.seed));
-    if (m.kind !== 'sabr') summary = f.ensemble(deck, sim);
-  }
+  const equity = !RATES.has(m.kind) && m.kind !== 'basket', grid = f.grid(m, legs, Math.trunc(mc.steps), true);
+  try {
+    gpu ??= await openGpu() ?? undefined;
+    if (gpu) { gpu.lost.then(() => { gpu = undefined; }); sim = await simulateOnGpu(gpu, deck, grid); by = `WebGPU ${gpu.label ?? ''}`.trim(); } else why = 'WebGPU is unavailable here';
+  } catch (e) { why = `WebGPU failed (${e.message.split('\n')[0]})`; gpu = undefined; }
+  sim ??= f.paths(deck, grid);
+  if (equity && m.kind !== 'sabr') summary = f.ensemble(deck, sim);
   const ms = performance.now() - t0;
   if (latest !== id) return;
-  const {t, S} = sim, n = t.length - 1, N = S[0].length, rows = 160, sorted = S[n].slice().sort(), marks = RATES.has(m.kind) || m.kind === 'basket' ? [] : legs.flatMap(g => [g.K, g.B]).filter(Boolean);
+  const {t, S} = sim, n = t.length - 1, N = S[0].length, rows = 160, sorted = S[n].slice().sort(), marks = !equity ? [] : legs.flatMap(g => [g.K, g.B]).filter(Boolean);
   let lo = Math.min(sorted[Math.floor(N * 0.001)], S[0][0], ...marks), hi = Math.max(sorted[Math.floor(N * 0.998)], S[0][0], ...marks); const pad = 0.06 * (hi - lo) || 1; lo -= pad; hi += pad;
   const count = (v, w) => { const h = new Float32Array(rows), up = rows / (hi - lo); for (let p = 0; p < N; p++) { const b = Math.floor((v[p] - lo) * up); if (b >= 0 && b < rows) h[b] += w ? w[p] * N : 1; } return h; };
   const spread = h => h.map(c => c / N / ((hi - lo) / rows)), columns = S.map(v => count(v)), density = spread(columns[n]), few = 48, lines = Array.from({length: few}, (_, i) => Float32Array.from(S, s => s[Math.floor((i + 0.5) * N / few)]));
@@ -78,9 +75,9 @@ async function cloud(id, deck) {
   try {
     const d = f.fokkerPlanck(m, t[n]); fp = {x: Array.from(d.x, d.log ? Math.exp : v => v), p: Array.from(d.p, (p, i) => d.log ? p / Math.exp(d.x[i]) : p), mass_error: d.mass_error, lowest: d.lowest, ks: f.ksDistance(S[n], d)};
   } catch (e) { if (!(e instanceof Refused)) throw e; }
-  const equity = !RATES.has(m.kind) && m.kind !== 'basket', vol = equity ? f.volSurface(m, [0], [t[n]]).iv[0][0] : NaN;
+  const vol = equity ? f.volSurface(m, [0], [t[n]]).iv[0][0] : NaN;
   drawn = equity ? {id, deck, sim, vol, columns: w => S.map(v => count(v, w)), density: spread} : null;
-  post(id, 'cloud', {vol, t, lo, hi, rows, columns, density, lines, fp, by, why, ms, paths: N, summary, unit: RATES.has(m.kind) ? 'r' : m.kind === 'basket' ? deck.assets[0].name : 'S'});
+  post(id, 'cloud', {vol, t, lo, hi, rows, columns, density, lines, fp, by, why, ms, paths: N, summary, unit: RATES.has(m.kind) ? 'r' : m.kind === 'basket' ? 'basket value' : 'S'});
   if (drawn && tilt !== null) post(id, 'tilt', lean(drawn));
 }
 

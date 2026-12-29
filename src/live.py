@@ -109,7 +109,7 @@ one("merton_lewis", "S K T r q sigma lam muj sigj u", [*GREEKS, "K", "K K", "lam
 one("kou_lewis", "S K T r q sigma lam p eta1 eta2 u", [*GREEKS, "K", "K K", "lam"])
 bundle("fp_heston", "v kappa theta xi rho", ("fp_y_mu", "v kappa theta xi rho", [""]), ("fp_y_a", "v rho", [""]))
 
-ON_GPU = {"gbm_step", "cev_step", "qe_step", "qe_logS", "jump_step"}
+ON_GPU = {"gbm_step", "cev_step", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step"}
 
 
 def find_sel2metal() -> str:

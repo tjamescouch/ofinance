@@ -2,10 +2,9 @@
 // Only paths come from here. Payoffs, means and tail quantiles are taken from them in float64 (ensemble in finance.mjs).
 import wgsl from './stochastic.wgsl.mjs';
 import {SOBOL, ERFC} from './tables.mjs';
-import {REPS, bridge} from './finance.mjs';
-import {merton_comp, kou_comp} from './stochastic.sel.mjs';
+import {REPS, bridge, cholesky} from './finance.mjs';
+import {merton_comp, kou_comp, hw_shift} from './stochastic.sel.mjs';
 
-export const MODELS = new Set(['gbm', 'cev', 'heston', 'merton', 'kou']);
 const f = x => { const s = String(Math.fround(x)); return /[.e]/.test(s) ? s : s + '.0'; };
 
 export async function openGpu() {
@@ -48,10 +47,15 @@ fn low(x: u32) -> f32 { return (f32(x) + 0.5) / 4294967296.0; }
 fn normal(dim: u32) -> f32 { let x = bits(dim); if (x < 0x80000000u) { return tail(low(x)); } return -tail(low(~x)); }
 `;
 
+const ou = (kappa, theta, sigma) => `let o = ou_step(S, ${[kappa, theta, sigma].map(f)}, dt); S = o[0] + o[1] * z;`;
 const STEP = {    // one step from S (and v) to the next; z and y are standard normals
   gbm: m => `S = gbm_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, dt, z)[0];`,
   cev: m => `S = cev_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, ${f(m.beta)}, ${f(m.S0)}, dt, z)[0];`,
   heston: m => { const a = [m.kappa, m.theta, m.xi].map(f), rq = [m.r, m.q].map(f); return `let w = qe_step(v, ${a}, dt, z)[0]; S *= exp(qe_logS(v, w, ${rq}, ${a}, ${f(m.rho)}, dt, y)[0]); v = w;`; },
+  sabr: m => `let o = sabr_step(S, v, ${f(m.beta)}, ${f(m.nu)}, dt, ${f(m.rho)} * z + ${f(Math.sqrt(1 - m.rho ** 2))} * y, z); S = o[0]; v = o[1];`,
+  vasicek: m => ou(m.kappa, m.theta, m.sigma), hullwhite: m => ou(m.kappa, 0, m.sigma),
+  cir: m => `S = qe_step(S, ${[m.kappa, m.theta, m.sigma].map(f)}, dt, z)[0];`,
+  basket: (m, {assets, corr}) => { const L = cholesky(corr); return `S = 0.0; ${assets.map((a, e) => `X[${e}] = gbm_step(X[${e}], ${[m.r, a.q, a.sigma].map(f)}, dt, ${Array.from(L[e].slice(0, e + 1), (c, j) => `${f(c)} * Z(${j}u, i)`).join(' + ')})[0]; S += ${f(a.w)} * X[${e}];`).join('\n      ')}`; },
   merton: m => jump(m, merton_comp(m.lambda, m.muJ, m.sigmaJ)[0], `if (n > 0u) { let c = f32(n); J = c * ${f(m.muJ)} + sqrt(c) * ${f(m.sigmaJ)} * normal(d + 1u); }`),
   kou: m => jump(m, kou_comp(m.lambda, m.p, m.eta1, m.eta2)[0], `for (var j = 0u; j < n; j++) { let e = uni(100000u + d * 64u + j);
         if (e < ${f(m.p)}) { J -= log(e / ${f(Math.max(m.p, 1e-30))}) / ${f(m.eta1)}; } else { J += log((1.0 - e) / ${f(Math.max(1 - m.p, 1e-30))}) / ${f(m.eta2)}; } }`),
@@ -61,7 +65,14 @@ const jump = (m, comp, size) => `let lam = ${f(m.lambda)} * dt; let d = N + 2u *
       var J = 0.0; ${size}
       S = jump_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, ${f(comp)}, dt, z, J)[0];`;
 
-const shader = (m, n, two) => `
+// What the kernel starts from, and what turns its rows into the page's: SABR moves the forward, Hull-White the rate less its shift.
+const FROM = {
+  sabr: (m, t) => { const T = t.at(-1); return {S: m.S0 * Math.exp((m.r - m.q) * T), v: m.alpha, scale: s => Math.exp(-(m.r - m.q) * (T - s))}; },
+  vasicek: m => ({S: m.r0}), cir: m => ({S: m.r0}), hullwhite: m => ({S: 0, shift: s => hw_shift(s, m.r0, m.kappa, m.sigma)[0]}),
+  basket: (m, t, assets) => ({S: assets.reduce((s, a) => s + a.w * a.S0, 0)}),
+};
+
+const shader = (deck, n, factors, keep, from) => { const m = deck.model, A = deck.assets ?? []; return `
 struct Params { seed: u32, first: u32, half: u32, stride: u32 }
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> sobol: array<u32>;
@@ -71,30 +82,35 @@ struct Params { seed: u32, first: u32, half: u32, stride: u32 }
 const N = ${n}u;
 const ERFC = array<f32, 14>(${Array.from(ERFC.slice(0, 14), f)});
 ${RANDOM}${wgsl}
-var<private> W: array<f32, ${n + 1}>; var<private> Y: array<f32, ${two ? n + 1 : 1}>;
+const F = ${factors}u;
+var<private> W: array<f32, ${factors * (n + 1)}>;    // factor after factor
+${A.length ? `var<private> X: array<f32, ${A.length}>;` : ''}
+fn Z(e: u32, i: u32) -> f32 { let a = e * (N + 1u) + i; return (W[a + 1u] - W[a]) * weight[i].w; }
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let slot = id.x; if (slot >= P.stride) { return; }
   let path = P.first + slot; rep = path / (2u * P.half); let k = path % (2u * P.half); flip = k >= P.half; pt = k % P.half;
-  W[0] = 0.0; Y[0] = 0.0;
+  for (var e = 0u; e < F; e++) { W[e * (N + 1u)] = 0.0; }
   for (var l = 0u; l < N; l++) {    // Brownian bridge: the end first, then midpoints
     let o = order[l]; let w = weight[l].x; let s = weight[l].y;
-    if (l == 0u) { W[N] = s * normal(0u); ${two ? 'Y[N] = s * normal(1u);' : ''} }
-    else { W[o.x] = (1.0 - w) * W[o.y] + w * W[o.z] + s * normal(l * ${two ? 2 : 1}u); ${two ? 'Y[o.x] = (1.0 - w) * Y[o.y] + w * Y[o.z] + s * normal(l * 2u + 1u);' : ''} }
+    for (var e = 0u; e < F; e++) {
+      let a = e * (N + 1u); let g = s * normal(l * F + e);
+      if (l == 0u) { W[a + N] = g; } else { W[a + o.x] = (1.0 - w) * W[a + o.y] + w * W[a + o.z] + g; }
+    }
   }
-  var S = ${f(m.S0)}; var v = ${f(m.v0 ?? 0)};
-  out[slot] = S; ${two ? 'out[(N + 1u) * P.stride + slot] = v;' : ''}
+  var S = ${f(from.S)}; var v = ${f(from.v ?? 0)}; ${A.map((a, e) => `X[${e}] = ${f(a.S0)};`).join(' ')}
+  out[slot] = S; ${keep ? 'out[(N + 1u) * P.stride + slot] = v;' : ''}
   for (var i = 0u; i < N; i++) {
-    let dt = weight[i].z; let z = (W[i + 1u] - W[i]) * weight[i].w; ${two ? 'let y = (Y[i + 1u] - Y[i]) * weight[i].w;' : ''}
-    { ${STEP[m.kind](m)} }
-    out[(i + 1u) * P.stride + slot] = S; ${two ? 'out[(N + i + 2u) * P.stride + slot] = v;' : ''}
+    let dt = weight[i].z; let z = Z(0u, i); ${factors === 2 ? 'let y = Z(1u, i);' : ''}
+    { ${STEP[m.kind](m, deck)} }
+    out[(i + 1u) * P.stride + slot] = S; ${keep ? 'out[(N + i + 2u) * P.stride + slot] = v;' : ''}
   }
-}`;
+}`; };
 
-// {t, S, v} as simulate() gives them, or an error; the caller falls back to float64.
-export async function simulateOnGpu(device, m, t, paths, seed) {
-  if (!MODELS.has(m.kind)) throw new Error(`no GPU kernel for ${m.kind}`);
-  const n = t.length - 1, two = m.kind === 'heston', rows = (n + 1) * (two ? 2 : 1), made = [];
-  const code = shader(m, n, two), order = new Uint32Array(4 * n), weight = new Float32Array(4 * n);
+// {t, S, v} as paths() gives them, or an error; the caller falls back to float64.
+export async function simulateOnGpu(device, deck, t) {
+  const {model: m, mc: {paths, seed}} = deck, basket = m.kind === 'basket', from = FROM[m.kind]?.(m, t, deck.assets) ?? {S: m.S0, v: m.v0};
+  const n = t.length - 1, keep = m.kind === 'heston', factors = basket ? deck.assets.length : keep || m.kind === 'sabr' ? 2 : 1, rows = (n + 1) * (keep ? 2 : 1), made = [];
+  const code = shader(basket ? deck : {model: m}, n, factors, keep, from), order = new Uint32Array(4 * n), weight = new Float32Array(4 * n);
   bridge(n).forEach(([c, a, b], l) => {
     order.set([c, a, Math.max(b, 0)], 4 * l);
     if (b < 0) weight[4 * l + 1] = Math.sqrt(t[c] - t[a]); else { const w = (t[c] - t[a]) / (t[b] - t[a]); weight.set([w, Math.sqrt((t[c] - t[a]) * (1 - w))], 4 * l); }
@@ -120,7 +136,8 @@ export async function simulateOnGpu(device, m, t, paths, seed) {
       all.forEach((row, i) => row.set(got.subarray(i * stride, i * stride + count), first));
       back.unmap();
     }
-    return {t, S: all.slice(0, n + 1), v: two ? all.slice(n + 1) : null, J: null};
+    t.forEach((s, i) => { const by = from.scale?.(s) ?? 1, more = from.shift?.(s) ?? 0, row = all[i]; if (by !== 1 || more) for (let p = 0; p < paths; p++) row[p] = row[p] * by + more; });
+    return {t, S: all.slice(0, n + 1), v: keep ? all.slice(n + 1) : null, J: null};
   } finally {
     made.forEach(b => b.destroy());
     const errors = await Promise.all([device.popErrorScope(), device.popErrorScope()]), bad = errors.find(Boolean);

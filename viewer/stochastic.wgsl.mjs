@@ -335,4 +335,75 @@ fn jump_step(S: f32, r: f32, q: f32, sigma: f32, comp: f32, dt: f32, z: f32, J: 
   let t35 = t34 * S;
   return array<f32, 8>(t12, t11, t14, t18, t25, t18, t35, t12);
 }
+
+fn sabr_step(F: f32, a: f32, beta: f32, nu: f32, dt: f32, z: f32, za: f32) -> array<f32, 2> {
+  let t0 = log(F);
+  let t1 = t0 * beta;
+  let t2 = exp(t1);
+  let t3 = t2 * a;
+  let t4 = sqrt(dt);
+  let t5 = t3 * t4;
+  let t6 = t5 * z;
+  let t7 = t6 + F;
+  let t8 = t3 * 0.5;
+  let t9 = 1.0 / F;
+  let t10 = t9 * beta;
+  let t11 = t2 * t10;
+  let t12 = t11 * a;
+  let t13 = t8 * t12;
+  let t14 = t13 * dt;
+  let t15 = z * z;
+  let t16 = t15 - 1.0;
+  let t17 = t14 * t16;
+  let t18 = t7 + t17;
+  let t19 = max(9.99999993922529e-09, t18);
+  let t20 = t4 * nu;
+  let t21 = t20 * za;
+  let t22 = 0.5 * nu;
+  let t23 = t22 * nu;
+  let t24 = t23 * dt;
+  let t25 = t21 - t24;
+  let t26 = exp(t25);
+  let t27 = t26 * a;
+  return array<f32, 2>(t19, t27);
+}
+
+fn ou_step(x: f32, kappa: f32, theta: f32, sigma: f32, dt: f32) -> array<f32, 5> {
+  let t0 = x - theta;
+  let t1 = dt * kappa;
+  let t2 = -t1;
+  let t3 = exp(t2);
+  let t4 = t3 * t0;
+  let t5 = t4 + theta;
+  let t6 = 2.0 * kappa;
+  let t7 = t6 * dt;
+  let t8 = -t7;
+  let t9 = exp(t8);
+  let t10 = 1.0 - t9;
+  let t11 = t10 / t6;
+  let t12 = sqrt(t11);
+  let t13 = t12 * sigma;
+  let t14 = dt * theta;
+  let t15 = 1.0 - t3;
+  let t16 = t15 * t0;
+  let t17 = t16 / kappa;
+  let t18 = t17 + t14;
+  let t19 = sigma * sigma;
+  let t20 = t15 * 2.0;
+  let t21 = t20 / kappa;
+  let t22 = dt - t21;
+  let t23 = t3 * t3;
+  let t24 = 1.0 - t23;
+  let t25 = t24 / t6;
+  let t26 = t22 + t25;
+  let t27 = t26 * t19;
+  let t28 = kappa * kappa;
+  let t29 = t27 / t28;
+  let t30 = 0.5 * sigma;
+  let t31 = t30 * sigma;
+  let t32 = t15 * t31;
+  let t33 = t15 * t32;
+  let t34 = t33 / t28;
+  return array<f32, 5>(t5, t13, t18, t29, t34);
+}
 `;
