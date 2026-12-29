@@ -43,6 +43,13 @@ def test_dragging_a_strike_edits_one_number(page):
     assert "SHORT_C" in page["live"] and "Delta" in page["card"]
 
 
+def test_a_dragged_american_put_is_solved_in_full_on_release(page):
+    assert page["frame"].startswith("frame in")
+    deck = f.parse(page["dragged"][0])
+    assert deck["legs"][0]["K"] > 101
+    assert f"{f.pde(deck['model'], deck['legs'][0], deck['pde'])['PV']:.6g}"[:6] in page["dragged"][1]
+
+
 def test_every_view_draws(page):
     for name, v in page["views"].items():
         assert v["selected"] == "true", name
@@ -61,6 +68,7 @@ def test_presets_warnings_and_refusals(page):
 
 
 def test_a_share_link_opens_the_same_deck(page):
+    assert page["link"] == "the link is in the address bar"
     assert page["hash"].startswith("#deck=") and page["shared"] == page["key"]
 
 

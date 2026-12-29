@@ -12,7 +12,7 @@ const load = async hash => {
 };
 const $ = s => page.contentDocument.querySelector(s), all = s => [...page.contentDocument.querySelectorAll(s)];
 const until = async (what, test, ms = 30000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(40)) if (test()) return; throw new Error(`timed out waiting for ${what}; status: ${$('#status').textContent}`); };
-const idle = () => until('the deck to finish', () => !/computing|starting/.test($('#status').textContent) && !$('.stale'));
+const idle = () => until('the deck to finish', () => $('#stage').getAttribute('aria-busy') === 'false');
 const ink = () => { const c = $('#scope'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 90; return n; };
 const preset = async k => { const s = $('#preset'); s.value = k; s.dispatchEvent(new Event('change')); await sleep(80); await idle(); };
 try {
@@ -26,9 +26,15 @@ try {
   const key = $('[data-strike="SHORT_C"]'); key.focus(); key.dispatchEvent(new W.KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true})); await sleep(300); await idle(); r.key = deck(); r.live = $('#live').textContent;
   const sc = $('#scope'), b = sc.getBoundingClientRect(); sc.dispatchEvent(new W.PointerEvent('pointermove', {bubbles: true, pointerId: 2, clientX: b.left + b.width * 0.5, clientY: b.top + b.height * 0.5})); await sleep(150);
   r.card = getComputedStyle($('#card')).display === 'none' ? '' : $('#card').textContent;
-  $('#share').click(); await sleep(100); r.hash = W.location.hash;
+  let answer; Object.defineProperty(W.navigator, 'clipboard', {configurable: true, value: {writeText: () => new Promise(f => { answer = f; })}});    // a slow clipboard: it answers once another view is up
+  $('#share').click(); await sleep(100); r.hash = W.location.hash; r.link = $('#status').textContent;
   r.views = {};
-  for (const v of ['paths', 'payoff', 'smile', 'pde', 'calibration', 'hedge']) { $('#tab-' + v).click(); await sleep(120); await idle(); await sleep(60); r.views[v] = {ink: ink(), message: $('#message').textContent, status: $('#status').textContent, selected: $('#tab-' + v).getAttribute('aria-selected')}; }
+  for (const v of ['paths', 'payoff', 'smile', 'pde', 'calibration', 'hedge']) { $('#tab-' + v).click(); await sleep(120); await idle(); answer(); await sleep(60); r.views[v] = {ink: ink(), message: $('#message').textContent, status: $('#status').textContent, selected: $('#tab-' + v).getAttribute('aria-selected')}; }
+  $('#tab-payoff').click(); await preset('american_put');
+  const put = $('[data-strike="AMER"]'), at = put.getBoundingClientRect(), move = (type, dx) => put.dispatchEvent(new W.PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 3, button: 0, buttons: 1, clientX: at.left + at.width / 2 + dx, clientY: at.top + 12}));
+  put.setPointerCapture = () => {}; put.hasPointerCapture = () => true; put.releasePointerCapture = () => {};
+  move('pointerdown', 0); for (let i = 1; i <= 10; i++) { move('pointermove', i * 4); await sleep(16); } await until('a frame', () => /frame in/.test($('#status').textContent)); r.frame = $('#status').textContent; move('pointerup', 40); await sleep(100); await idle();
+  r.dragged = [deck(), $('#table').textContent];
   await preset('american_put'); $('#tab-paths').click(); await sleep(150); await idle(); r.american = $('#table').textContent;
   await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
   await preset('heston'); r.feller = $('#notices').textContent;
