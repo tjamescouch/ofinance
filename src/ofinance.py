@@ -1160,6 +1160,54 @@ def second_order(m: dict, leg: dict, sim: dict, val: dict) -> dict:
     return {"SS": gam, "Ss": van, "ss": vol}
 
 
+def given_variance(m: dict, t: np.ndarray, z: np.ndarray, whens: list, h: float = 0.05) -> dict:
+    """Heston paths of the variance only, from sqrt(v0) and from h of it either side. Given that path, log S is normal, so
+    each expiry needs just a factor on S0 and the variance left over."""
+    p, out = (m["kappa"], m["theta"], m["xi"]), {j: [] for j in whens}
+    for up in (0, h, -h):
+        v = np.full(z.shape[1], m["v0"] * (1 + up) ** 2)
+        a, w = np.zeros(len(v)), np.zeros(len(v))
+        for i, dt in enumerate(np.diff(t)[:max(whens)]):
+            vn = k.qe_step(v, *p, dt, z[i])[0]
+            mean, var = k.qe_given_v(v, vn, m["r"], m["q"], *p, m["rho"], dt)
+            a, w, v = a + mean, w + var, vn
+            if i + 1 in out:
+                T = t[i + 1]
+                out[i + 1].append((np.exp(a + w / 2 - (m["r"] - m["q"]) * T), np.sqrt(np.maximum(w, 1e-14) / T)))
+    return out
+
+
+def ends_only(leg: dict) -> bool:
+    """Whether the payoff has a strike and depends on nothing but S at expiry."""
+    return leg["kind"] in ("call", "put", "digital-call", "digital-put") and "B" not in leg
+
+
+def smoothed(m: dict, leg: dict, sim: dict, mixed: dict | None) -> dict:
+    """First and second order for a payoff of S at expiry under Heston or CEV. The expectation over the last source of noise is
+    taken exactly, which rounds off the kink or the jump, and what is left can be differentiated path by path."""
+    t, S0, K, r, q, phi = sim["t"], m["S0"], leg["K"], m["r"], m["q"], phi_of(leg)
+    j, digital = index(t, leg["T"]), leg["kind"].startswith("digital")
+    if m["kind"] == "heston":    # Black-Scholes given the variance path; central differences in sqrt(v0) on the same draws
+        s, h, got = math.sqrt(m["v0"]), 0.05 * math.sqrt(m["v0"]), []
+        for factor, vol in mixed[j]:
+            o = (k.bs_digital if digital else k.bs)(S0 * factor, K, leg["T"], r, q, vol, phi)
+            got.append((o[0], o[1] * factor, o[2] * factor**2))
+        mid, up, dn = got
+        return {"S0": mid[1], "SS": mid[2], "v0": (up[0] - dn[0]) / (2 * h) / (2 * s), "Ss": (up[1] - dn[1]) / (2 * h), "ss": (up[0] - 2 * mid[0] + dn[0]) / h**2}
+    p, x = (r, q, m["sigma"], m["beta"], S0), sim["S"]
+    a, b, aa, ab, bb = 1.0, 0.0, 0.0, 0.0, 0.0    # dS/dS0, dS/dsigma and the second derivatives, step by step
+    for i in range(j):
+        dt = t[i + 1] - t[i]
+        if i < j - 1:
+            f, fS, fs, fSS, fSs, fss = k.cev_tan(x[i], *p, dt, sim["z"][0, i])
+        else:
+            f, fS, fs, fSS, fSs, fss = (k.cev_last_digital if digital else k.cev_last)(x[i], K, dt, *p, phi)
+        aa, ab, bb = fSS * a * a + fS * aa, (fSS * b + fSs) * a + fS * ab, fSS * b * b + 2 * fSs * b + fss + fS * bb
+        a, b = fS * a, fS * b + fs
+    D = math.exp(-r * t[j - 1])
+    return {"S0": D * a, "SS": D * aa, "sigma": D * b, "Ss": D * ab, "ss": D * bb}
+
+
 def monte_carlo(deck: dict) -> dict:
     """Every leg on one set of paths, with control variates; pathwise Greeks; the portfolio's VaR and CVaR."""
     m, legs, o = deck["model"], deck["legs"], deck["mc"]
@@ -1175,6 +1223,8 @@ def monte_carlo(deck: dict) -> dict:
         t = grid(m, straight, steps)
         sim = simulate(m, t, dr)
         smooth = simulate(m, t, dr, "truncation") if m["kind"] == "heston" else sim
+        ends = {index(t, g["T"]) for g in straight if ends_only(g)}
+        mixed = given_variance(m, t, sim["z"][0], sorted(ends)) if m["kind"] == "heston" and ends else None
         jT = len(t) - 1
         z = sim["S"][jT] * math.exp(-(r - q) * t[jT]) / S0 - 1
         out["martingale"] = estimate(z, [])
@@ -1205,6 +1255,8 @@ def monte_carlo(deck: dict) -> dict:
             adj = second_order(m, g, sim, val)
         else:
             adj = {}
+        if m["kind"] in ("cev", "heston") and ends_only(g):
+            adj = {**adj, **smoothed(m, g, sim, mixed)}    # and better than the pathwise first order, which steps the variance more crudely
         for n, name in (("S0", "Delta"), ("SS", "Gamma"), ("sigma", "Vega"), ("r", "Rho"), ("T", "Theta"), ("Ss", "Vanna"), ("ss", "Volga"),
                         ("v0", "d_v0"), ("kappa", "d_kappa"), ("theta", "d_theta"), ("xi", "d_xi"), ("rho", "d_rho"), ("beta", "d_beta")):
             if n in adj:

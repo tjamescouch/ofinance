@@ -655,6 +655,49 @@ function secondOrder(m, g, sim, val) {
   return o;
 }
 
+// Heston paths of the variance only, from sqrt(v0) and from h of it either side. Given that path, log S is normal, so each
+// expiry needs just a factor on S0 and the variance left over.
+function givenVariance(m, t, z, whens, h = 0.05) {
+  const {kappa, theta, xi, rho, r, q} = m, N = z[0].length, out = Object.fromEntries(whens.map(j => [j, []])), last = max(...whens);
+  for (const up of [0, h, -h]) {
+    const v = zeros(N).fill(m.v0 * (1 + up) ** 2), a = zeros(N), w = zeros(N);
+    for (let i = 0; i < last; i++) {
+      const dt = t[i + 1] - t[i], y = z[i], T = t[i + 1];
+      for (let p = 0; p < N; p++) { const vn = k.qe_step(v[p], kappa, theta, xi, dt, y[p])[0], o = k.qe_given_v(v[p], vn, r, q, kappa, theta, xi, rho, dt); a[p] += o[0]; w[p] += o[1]; v[p] = vn; }
+      out[i + 1]?.push([a.map((x, p) => exp(x + w[p] / 2 - (r - q) * T)), w.map(x => sqrt(max(x, 1e-14) / T))]);
+    }
+  }
+  return out;
+}
+
+// Whether the payoff has a strike and depends on nothing but S at expiry.
+const endsOnly = g => ['call', 'put', 'digital-call', 'digital-put'].includes(g.kind) && !('B' in g);
+
+// First and second order for a payoff of S at expiry under Heston or CEV. The expectation over the last source of noise is
+// taken exactly, which rounds off the kink or the jump, and what is left can be differentiated path by path.
+function smoothed(m, g, sim, mixed) {
+  const {t, S: x, z} = sim, {S0, r, q} = m, {K, T} = g, N = x[0].length, phi = phiOf(g), j = index(t, T), digital = g.kind.startsWith('digital');
+  const o = {S0: zeros(N), SS: zeros(N), Ss: zeros(N), ss: zeros(N)};
+  if (m.kind === 'heston') {    // Black-Scholes given the variance path; central differences in sqrt(v0) on the same draws
+    const law = digital ? k.bs_digital : k.bs, s = sqrt(m.v0), h = 0.05 * s, [mid, up, dn] = mixed[j]; o.v0 = zeros(N);
+    for (let p = 0; p < N; p++) {
+      const at_ = ([f, vol]) => law(S0 * f[p], K, T, r, q, vol[p], phi), a = at_(mid), b = at_(up), c = at_(dn), f = mid[0][p];
+      o.S0[p] = a[1] * f; o.SS[p] = a[2] * f * f; o.v0[p] = (b[0] - c[0]) / (2 * h) / (2 * s); o.Ss[p] = (b[1] * up[0][p] - c[1] * dn[0][p]) / (2 * h); o.ss[p] = (b[0] - 2 * a[0] + c[0]) / h ** 2;
+    }
+    return o;
+  }
+  const {sigma, beta} = m, D = exp(-r * t[j - 1]), law = digital ? k.cev_last_digital : k.cev_last; o.sigma = zeros(N);
+  for (let p = 0; p < N; p++) {
+    let a = 1, b = 0, aa = 0, ab = 0, bb = 0;    // dS/dS0, dS/dsigma and the second derivatives, step by step
+    for (let i = 0; i < j; i++) {
+      const dt = t[i + 1] - t[i], [, fS, fs, fSS, fSs, fss] = i < j - 1 ? k.cev_tan(x[i][p], r, q, sigma, beta, S0, dt, z[0][i][p]) : law(x[i][p], K, dt, r, q, sigma, beta, S0, phi);
+      [aa, ab, bb] = [fSS * a * a + fS * aa, (fSS * b + fSs) * a + fS * ab, fSS * b * b + 2 * fSs * b + fss + fS * bb]; b = fS * b + fs; a *= fS;
+    }
+    o.S0[p] = D * a; o.SS[p] = D * aa; o.sigma[p] = D * b; o.Ss[p] = D * ab; o.ss[p] = D * bb;
+  }
+  return o;
+}
+
 function extraControls(m, g, sim, dr, ST) {
   const {r, q, S0} = m, {T, K} = g, {N} = dr;
   if (K === undefined || g.kind === 'forward') return [];
@@ -684,10 +727,11 @@ export function monteCarlo(deck, paths = deck.mc.paths) {
   if (m.kind === 'basket') return mcBasket(deck, dr);
   if (RATES.has(m.kind)) return mcRates(deck, dr);
   const steps = Math.trunc(o.steps), {r, q, S0} = m, straight = legs.filter(g => g.ex === 'european'), out = {legs: {}, paths: N}, total = zeros(N);
-  let sim, smooth;
+  let sim, smooth, mixed;
   if (straight.length) {
     const t = grid(m, straight, steps), n = t.length - 1;
     sim = simulate(m, t, dr); smooth = m.kind === 'heston' ? simulate(m, t, dr, 'truncation') : sim;
+    if (m.kind === 'heston') { const ends = [...new Set(straight.filter(endsOnly).map(g => index(t, g.T)))]; if (ends.length) mixed = givenVariance(m, t, sim.z[0], ends); }
     out.martingale = estimate(sim.S[n].map(s => s * exp(-(r - q) * t[n]) / S0 - 1));
   }
   const book = (y, qty) => { for (let p = 0; p < N; p++) total[p] += qty * y[p]; };
@@ -702,6 +746,7 @@ export function monteCarlo(deck, paths = deck.mc.paths) {
       adj = adjoint(m, g, smooth, smooth === sim ? val : value(m, g, smooth, dr));
       if (m.kind === 'gbm' && !g.kind.startsWith('lookback')) { const {SS, Ss, ss} = secondOrder(m, g, sim, val); Object.assign(adj, {SS, Ss, ss}); }
     } else if (m.kind === 'gbm' && !val.dS) adj = secondOrder(m, g, sim, val);
+    if (['cev', 'heston'].includes(m.kind) && endsOnly(g)) Object.assign(adj, smoothed(m, g, sim, mixed));    // better too than the pathwise first order, which steps the variance more crudely
     for (const n in adj) { const [a, b] = estimate(adj[n], ctl.slice(0, 1)); res[SHOWN[n]] = n === 'T' ? -a : a; res[SHOWN[n] + '_se'] = b; }
     if ('d_v0' in res) { res.Vega = 2 * sqrt(m.v0) * res.d_v0; res.Vega_se = 2 * sqrt(m.v0) * res.d_v0_se; }
     out.legs[g.name] = res;

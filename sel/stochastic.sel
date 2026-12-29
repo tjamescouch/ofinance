@@ -93,6 +93,9 @@ qe_logS(v, vn, r, q, kappa, theta, xi, rho, dt, z) =
         lq = bigA * b2 * a / den - 0.5 * log(den)
         le = log(max(p + bet * (1.0 - p) / max(bet - bigA, 1e-6), 1e-12))
         k0 = 0.0 - (psi <= 1.5) * lq - (psi > 1.5) * le - (k1 + 0.5 * k34) * v
+-- Given the variance path, log S is normal: each step adds this mean and this variance.
+qe_mean(v, vn, r, q, kappa, theta, xi, rho, dt) = qe_logS(v, vn, r, q, kappa, theta, xi, rho, dt, 0.0)
+qe_var(v, vn, rho, dt) = 0.5 * dt * (1.0 - rho * rho) * (v + vn)
 
 -- Jumps: J is the sum of the step's log jumps, comp the compensator lambda E[e^J - 1].
 merton_comp(lam, muj, sigj) = lam * (exp(muj + 0.5 * sigj * sigj) - 1.0)
@@ -152,6 +155,9 @@ bs(S, K, T, r, q, sigma, phi) =
   phi * (S * exp(0.0 - q * T) * ncdf(phi * d1) - K * exp(0.0 - r * T) * ncdf(phi * (d1 - sigma * sqrt(T))))
   where d1 = bs_d1(S, K, T, r, q, sigma)
 bs_digital(S, K, T, r, q, sigma, phi) = exp(0.0 - r * T) * ncdf(phi * (bs_d1(S, K, T, r, q, sigma) - sigma * sqrt(T)))
+-- The same over a CEV path's last step, with the volatility held at its value where the step starts.
+cev_last(S, K, dt, r, q, sigma, beta, Sref, phi) = bs(S, K, dt, r, q, sigma * exp((beta - 1.0) * log(S / Sref)), phi)
+cev_last_digital(S, K, dt, r, q, sigma, beta, Sref, phi) = bs_digital(S, K, dt, r, q, sigma * exp((beta - 1.0) * log(S / Sref)), phi)
 -- The Feynman-Kac residual -dV/dT + L V - r V, which is zero for every price.
 bs_fk(S, K, T, r, q, sigma, phi) =
   0.0 - ('[T] bs(S, K, T, r, q, sigma, phi)) + gbm_mu(S, r, q) * ('[S] bs(S, K, T, r, q, sigma, phi))

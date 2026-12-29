@@ -41,11 +41,14 @@ def one(name: str, params: str, derivs: list[str]) -> None:
 
 one("gbm_step", "S r q sigma dt z", ["", "S", "r", "q", "sigma", "dt"])
 one("gbm_mil_step", "S r q sigma dt z", ["", "S", "r", "q", "sigma", "dt"])
+SECOND = ["", "S", "sigma", "S S", "S sigma", "sigma sigma"]
+bundle("cev_tan", "S r q sigma beta Sref dt z", ("cev_step", "S r q sigma beta Sref dt z", SECOND))
 one("cev_step", "S r q sigma beta Sref dt z", ["", "S", "r", "q", "sigma", "beta", "dt"])
 HS, HV = "S v r q dt z", "v kappa theta xi rho dt z zp"
 bundle("heston_step", "S v r q kappa theta xi rho dt z zp",
        ("heston_S", HS, ["", "S", "v", "r", "q", "dt"]), ("heston_v", HV, ["", "v", "kappa", "theta", "xi", "rho", "dt"]))
 one("qe_step", "v kappa theta xi dt z", [""])
+bundle("qe_given_v", "v vn r q kappa theta xi rho dt", ("qe_mean", "v vn r q kappa theta xi rho dt", [""]), ("qe_var", "v vn rho dt", [""]))
 one("qe_logS", "v vn r q kappa theta xi rho dt z", [""])
 one("merton_comp", "lam muj sigj", ["", "lam", "muj", "sigj"])
 one("kou_comp", "lam p eta1 eta2", ["", "lam"])
@@ -74,6 +77,8 @@ one("bs", "S K T r q sigma phi", [*GREEKS, "K", "K K"])
 bundle("bs_pd", "S K T r q sigma phi", ("bs", "S K T r q sigma phi", ["", "S"]))
 bundle("bs_pv", "S K T r q sigma phi", ("bs", "S K T r q sigma phi", ["", "sigma", "sigma sigma"]))
 one("bs_digital", "S K T r q sigma phi", GREEKS)
+one("cev_last", "S K dt r q sigma beta Sref phi", SECOND)
+one("cev_last_digital", "S K dt r q sigma beta Sref phi", SECOND)
 one("bs_fk", "S K T r q sigma phi", [""])
 one("rr", "S K T r q sigma H R phi eta ca cb cc cd ce cf", GREEKS)
 one("geo_asian", "S K T r q sigma phi M", GREEKS)
