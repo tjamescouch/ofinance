@@ -1,4 +1,4 @@
-// The decks in the preset menu. examples/ holds the same text, one file each; tests keep the two alike.
+// The decks in the preset menu. examples/files/ holds the same text, one folder each; tests keep the two alike.
 export const PRESETS = [
   ['condor', 'Iron condor', `* Iron condor: sell the middle strikes, buy the wings. Drag a strike in PAYOFF & GREEKS.
 .model gbm S0=100 r=0.04 q=0.01 sigma=0.22

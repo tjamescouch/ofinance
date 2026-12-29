@@ -70,7 +70,7 @@ def presets():
 
 def test_examples_are_the_presets_and_both_engines_price_them():
     decks = {k: text for k, _, text in presets()}
-    assert decks == {p.stem: p.read_text() for p in (js.ROOT / "examples").glob("*.deck")}
+    assert decks == {p.stem: p.read_text() for p in (js.ROOT / "examples" / "files").glob("*/*.deck")}
     small = {k: t.replace(".end", ".mc paths=2048 steps=8\n.end") for k, t in decks.items()}
     theirs = js.run({k: {"do": "price", "deck": t} for k, t in small.items()})
     for k, text in small.items():
@@ -93,7 +93,7 @@ def test_share_links_carry_the_deck_exactly():
 
 
 def test_the_command_line_prices_every_example_and_names_a_refusal(capsys, tmp_path):
-    for p in sorted((js.ROOT / "examples").glob("*.deck")):
+    for p in sorted((js.ROOT / "examples" / "files").glob("*/*.deck")):
         assert f.main([str(p)]) == 0, p
     out = capsys.readouterr().out
     assert "SHORT_C" in out and "3.1022" in out and "calendar arbitrage" in out and "Feller" in out

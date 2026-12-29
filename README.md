@@ -1,5 +1,9 @@
 # ofinance
 
+[![Left, a fan of simulated prices spreading from 100 over one year, brightest in the middle. Right, the density at one year on the same price axis: the Fokker–Planck curve follows the simulated histogram, peaks near 110 and has a long lower tail that the dashed lognormal lacks.](examples/files/heston/heston.png)](https://tjamescouch.github.io/ofinance/)
+
+**[Open it in your browser](https://tjamescouch.github.io/ofinance/)** · [Examples](examples/README.md)
+
 Open Stochastic Calculus & Quantitative Derivatives Workbench — a browser-native Itô SDE simulator, Feynman–Kac / Fokker–Planck PDE solver, differentiable volatility-surface calibrator, and pathwise-Greeks risk scope written on top of [Selection Calculus (`sel`)](https://github.com/tjamescouch/sel).
 
 In quantitative libraries, thousands of lines of C++ hand-code Milstein diffusion derivatives ($\sigma\sigma'$), Itô Hessian convexity terms, Dupire local-volatility partials, and per-payoff Greeks ($\Delta, \Gamma, \mathcal{V}, \Theta, \text{Vanna}, \text{Volga}$). In `ofinance`, stochastic drift/diffusion laws and payoffs live once in `sel/stochastic.sel`, and `sel` derives exact analytical derivatives symbolically (`'[S]`, `'[sigma]`, `'[S]'[S]`), compiling directly to browser JavaScript and 65,536-path WebGPU WGSL via [`sel2metal`](https://github.com/tjamescouch/sel2metal) and held against closed-form stochastic calculus identities and `QuantLib` in CI.
@@ -7,7 +11,7 @@ In quantitative libraries, thousands of lines of C++ hand-code Milstein diffusio
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python src/run.py                             # the workbench, served locally
-.venv/bin/python src/ofinance.py examples/condor.deck   # the reference engine, in the terminal
+.venv/bin/python src/ofinance.py examples/files/condor/condor.deck  # the reference engine, in the terminal
 .venv/bin/pytest -n auto                                # needs Node; Chrome too for the browser tests
 ```
 
@@ -22,7 +26,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 Both engines, Python and JavaScript, are held against `QuantLib` on 300 seeded decks. Closed forms and Fourier prices agree to 1e-7 relative, PDE prices to 5e-4 (Heston's to 1e-3). Every symbolic derivative is compared with central differences to 1e-8, WebGPU paths with float64 paths, and the page is driven in headless Chrome.
 
-The deck language, tolerances and known limits are in [`docs/REFERENCE.md`](docs/REFERENCE.md); sample decks are in [`examples/`](examples/README.md).
+The deck language, tolerances and known limits are in [`docs/REFERENCE.md`](docs/REFERENCE.md); twelve decks with pictures are in [`examples/`](examples/README.md).
 
 For study and research. It gives no investment advice and connects to no market.
 
