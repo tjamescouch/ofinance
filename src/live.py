@@ -44,6 +44,11 @@ one("gbm_mil_step", "S r q sigma dt z", ["", "S", "r", "q", "sigma", "dt"])
 SECOND = ["", "S", "sigma", "S S", "S sigma", "sigma sigma"]
 bundle("cev_tan", "S r q sigma beta Sref dt z", ("cev_step", "S r q sigma beta Sref dt z", SECOND))
 one("cev_step", "S r q sigma beta Sref dt z", ["", "S", "r", "q", "sigma", "beta", "dt"])
+ZERO = "S r q sigma beta Sref dt z lo l h beta0 a0 a1 a2 a3 b0 b1 b2 b3 da db"
+one("cev_w", "S r q sigma beta Sref dt", [""])
+bundle("cev_zero", ZERO, ("cev_zero", ZERO, [""]))
+bundle("cev_zero_d", ZERO, ("cev_zero", ZERO, ["", "S", "r", "q", "sigma", "beta", "dt"]))
+bundle("cev_zero_tan", ZERO, ("cev_zero", ZERO, SECOND))
 HS, HV = "S v r q dt z", "v kappa theta xi rho dt z zp"
 bundle("heston_step", "S v r q kappa theta xi rho dt z zp",
        ("heston_S", HS, ["", "S", "v", "r", "q", "dt"]), ("heston_v", HV, ["", "v", "kappa", "theta", "xi", "rho", "dt"]))
@@ -112,7 +117,7 @@ one("merton_lewis", "S K T r q sigma lam muj sigj u", [*GREEKS, "K", "K K", "lam
 one("kou_lewis", "S K T r q sigma lam p eta1 eta2 u", [*GREEKS, "K", "K K", "lam"])
 bundle("fp_heston", "v kappa theta xi rho", ("fp_y_mu", "v kappa theta xi rho", [""]), ("fp_y_a", "v rho", [""]))
 
-ON_GPU = {"gbm_step", "cev_step", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step"}
+ON_GPU = {"gbm_step", "cev_step", "cev_w", "cev_zero", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step"}
 
 
 def find_sel2metal() -> str:

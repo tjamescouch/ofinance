@@ -11,7 +11,7 @@ declarative contingent-claim payoff specification and exact symbolic sensitivity
 
 - express european calls and puts, vertical/butterfly/calendar spreads, straddles, digitals, asian arithmetic/geometric averages, up/down knock-in and knock-out barriers, lookbacks, and multi-asset rainbow/basket claims [partial: under sabr, barriers and lookbacks have a monte carlo price but no greeks, and early exercise is refused, as it is for knock-ins under every model]
 - compute exact pathwise automatic-differentiation sensitivities (`Delta = dV/dS0`, `Vega = dV/dsigma`, `Rho = dV/dr`, `Theta = -dV/dT`, plus heston `dV/dv0`, `dV/dxi`, `dV/drho`) in a single reverse-mode pass
-- compute unbiased `Gamma = d2V/dS0^2`, `Vanna = d2V/(dS0 dsigma)`, `Volga = d2V/dsigma^2`, and discontinuous digital/barrier greeks via hybrid pathwise + likelihood-ratio / malliavin weights [partial: second-order monte carlo greeks under gbm, and under cev and heston for calls, puts and digitals only; heston volatility derivatives are central differences, not unbiased]
+- compute unbiased `Gamma = d2V/dS0^2`, `Vanna = d2V/(dS0 dsigma)`, `Volga = d2V/dsigma^2`, and discontinuous digital/barrier greeks via hybrid pathwise + likelihood-ratio / malliavin weights [partial: second-order monte carlo greeks under gbm, and under cev and heston for calls, puts and digitals only; heston volatility derivatives, and all cev greeks once paths reach zero, are central differences, not unbiased]
 
 ## interfaces
 

@@ -1,7 +1,7 @@
 // The pricing engine in float64 JavaScript: closed forms, Fourier, PDEs, Monte Carlo, hedging and calibration.
 // The same engine as src/ofinance.py, on the same random numbers; every law and derivative comes from sel/stochastic.sel.
 import * as k from './stochastic.sel.mjs';
-import {ninv, ncdf} from './special.mjs';
+import {ninv, ncdf, lgamma} from './special.mjs';
 import {SOBOL} from './tables.mjs';
 import {Refused, RATES, VANILLA, DEFAULTS} from './deck.mjs';
 
@@ -208,6 +208,19 @@ function less(van, out, names) {
   return o;
 }
 
+// Whether S can get to zero and be absorbed there. Above beta = 0.99 it is out of reach, and Milstein's step does.
+const reachesZero = m => m.kind === 'cev' && m.beta < 0.99;
+// log S/S0 so low that CEV gets back up from it within T once in a thousand times: the lower edge of the grids in log S.
+const nearZero = (m, T) => { const nu = 0.5 / (1 - m.beta); return min(0, lgamma(nu + 1) + nu * log(m.sigma ** 2 * T / (2 * nu * nu))) - log(1e3); };
+// log S/S0 after `wide` standard moves up from x = log S/S0, in the coordinate where CEV's noise does not depend on S.
+const upper = (m, x, wide) => { const c = 1 - m.beta; return log(exp(c * x) + c * wide) / c; };
+// The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S: near zero
+// CEV is so fast that anything less would move the forward.
+function levelDifferences(mu, a, h) {
+  const g = exp(h), two = 2 * a / (g - 1 / g), one = (mu + a) / (g - 1 / g);
+  return [two / (1 - 1 / g) - one, two / (g - 1) + one];
+}
+
 export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   if (leg.barrier?.endsWith('in')) {
     const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
@@ -219,6 +232,8 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   const jumpy = JUMPS.has(m.kind);
   if (m.kind === 'cev') wide *= 1.6; else if (jumpy) wide *= guide(m, T)() / m.sigma;
   let lo = min(x0, log(K)) - wide, hi = max(x0, log(K)) + wide;
+  const zero = reachesZero(m);    // zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one
+  if (zero) { lo = max(lo, min(x0 + nearZero(m, T), log(K / 1e3))); hi = min(hi, x0 + upper(m, max(x0, log(K)) - x0, wide)); }
   const upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', rebate = leg.rebate ?? 0;
   if (upB) hi = log(leg.B); if (dnB) lo = log(leg.B);
   const h = (hi - lo) / n, g = exp(h);
@@ -241,9 +256,8 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   const ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
   for (let i = 0; i < N; i++) {
     const [drift, mus, mur, a, as] = coefs(m, x[i + 1]), mu = drift - comp, h2 = h * h, set = (o, l, d, u) => { o[0][i] = l; o[1][i] = d; o[2][i] = u; };
-    set(ops[0], a / h2 - mu / (2 * h), -2 * a / h2 - r, a / h2 + mu / (2 * h));
-    set(ops[1], as / h2 - mus / (2 * h), -2 * as / h2, as / h2 + mus / (2 * h));
-    set(ops[2], -mur / (2 * h), -1, mur / (2 * h));
+    const differ = (o, mu, a, r) => { if (zero) { const [down, up] = levelDifferences(mu, a, h); set(o, down, -down - up - r, up); } else set(o, a / h2 - mu / (2 * h), -2 * a / h2 - r, a / h2 + mu / (2 * h)); };
+    differ(ops[0], mu, a, r); differ(ops[1], mus, as, 0); differ(ops[2], mur, 0, 1);
   }
   for (const [l, d, u, b] of ops) {    // V is linear in S past the ends, or given at a barrier
     if (upB) b[N - 1] = u[N - 1] * rebate; else { d[N - 1] += u[N - 1] * (1 + g); l[N - 1] -= u[N - 1] * g; }
@@ -482,24 +496,37 @@ export function fokkerPlanck(m, T, nx = 400, nt = 0) {
   } else if (isLog) {
     const sd = m.sigma * sqrt(T); x0 = log(m.S0); lo = x0 - 8 * sd - abs(m.r - m.q) * T; hi = x0 + 8 * sd + abs(m.r - m.q) * T;
     if (m.kind === 'cev') lo -= 6 * sd;
+    if (reachesZero(m)) {    // above beta = 1/2 the density piles up at zero, so the grid goes further down
+      lo = max(lo, x0 + nearZero(m, T) - log(1e3) * min(1, max(0, 0.5 / (1 - m.beta) - 1))); hi = x0 + upper(m, 0, 8 * sd) + abs(m.r - m.q) * T;
+    }
     gen = y => { const o = coefs(m, y); return [o[0], o[3]]; };
   } else throw new Refused(`no forward equation for ${m.kind}`);
   const h = (hi - lo) / nx;
   if (!cir) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
   const n = cir ? nx : nx + 1, x = Float64Array.from({length: nx + 1}, (_, i) => lo + h * (i + (cir ? 0.5 : 0)));
-  const mid = Array.from({length: nx}, (_, i) => gen((x[i] + x[i + 1]) / 2)), [l, d, u] = changCooper(mid.map(e => e[0]), mid.map(e => e[1]), Array.from(x, y => gen(y)[1]), h, zeros(nx + 1).fill(h));
-  let p = zeros(nx + 1), mass = 0, low = 0;
-  const i = min(Math.trunc((x0 - x[0]) / h + 1e-9), nx - 1), f = (x0 - x[i]) / h;
+  const cut = reachesZero(m); let l, d, u;
+  if (cut) {    // the transpose of the PDE's own differences; what leaves by the lower edge has reached zero, and stays there
+    l = zeros(nx + 1); d = zeros(nx + 1); u = zeros(nx + 1);
+    for (let i = 0; i <= nx; i++) { let [down, rise] = levelDifferences(...gen(x[i]), h); if (i === nx) rise = 0; else l[i + 1] = rise; if (i) u[i - 1] = down; d[i] = -down - rise; }
+  } else { const mid = Array.from({length: nx}, (_, i) => gen((x[i] + x[i + 1]) / 2)); [l, d, u] = changCooper(mid.map(e => e[0]), mid.map(e => e[1]), Array.from(x, y => gen(y)[1]), h, zeros(nx + 1).fill(h)); }
+  let p = zeros(nx + 1), mass = 0, low = 0, zero = 0;
+  const i = min(Math.trunc((x0 - x[0]) / h + 1e-9), nx - 1), f = (x0 - x[i]) / h, leak = -(d[0] + l[1]);    // leak: the rate at which the lowest cell empties into zero
   p[i] = (1 - f) / h; p[i + 1] = f / h;
-  nt = max(Math.trunc(nt), Math.ceil(T * -Math.min(...d) / 2), 100);
-  const dt = T / nt, rows = [], every = max(1, Math.trunc(nt / 64)), im = v => v.map(a => -dt / 2 * a), L = im(l), D = im(d).map(a => 1 + a), U = im(u);
+  // Near zero CEV moves so fast that this would take millions of steps: there a cell is solved implicitly as far as p >= 0 needs.
+  nt = max(Math.trunc(nt), Math.ceil(T * -Math.min(...d) / 2), 100); if (cut) nt = min(nt, 2000);
+  const dt = T / nt, rows = [], every = max(1, Math.trunc(nt / 64)), now = Array.from(d, a => min(0.5, 1 / max(-a * dt, 1e-300)));    // now: the explicit share of each cell's step
+  const side = (share, w) => [l.map((a, j) => j ? w * share(j - 1) * a : 0), d.map((a, j) => w * share(j) * a), u.map((a, j) => j < nx ? w * share(j + 1) * a : 0)];
+  const left = share => { const [a, b, c] = side(share, -dt); return [a, b.map(v => 1 + v), c]; }, half = left(() => 0.5), [L, D, U] = left(j => 1 - now[j]), [EL, ED, EU] = side(j => now[j], dt);
   for (let s = 0; s < nt; s++) {
-    if (s < 2) p = tri(L, D, U, tri(L, D, U, p));
-    else p = tri(L, D, U, p.map((a, j) => a - (D[j] - 1) * a - (j ? L[j] * p[j - 1] : 0) - (j < nx ? U[j] * p[j + 1] : 0)));
-    let sum = 0; for (const a of p) { sum += a; low = min(low, a); } mass = max(mass, abs(sum * h - 1));
+    if (s < 2) for (let e = 0; e < 2; e++) { p = tri(...half, p); if (cut) zero += dt / 2 * h * leak * p[0]; }
+    else {
+      const old = p; p = tri(L, D, U, old.map((a, j) => a + ED[j] * a + (j ? EL[j] * old[j - 1] : 0) + (j < nx ? EU[j] * old[j + 1] : 0)));
+      if (cut) zero += h * leak * dt * (now[0] * old[0] + (1 - now[0]) * p[0]);
+    }
+    let sum = 0; for (const a of p) { sum += a; low = min(low, a); } mass = max(mass, abs(sum * h + zero - 1));
     if (s % every === every - 1 || s === nt - 1) rows.push([(s + 1) * dt, p]);
   }
-  return {x, p, h, log: isLog, mass_error: mass, lowest: low, rows};
+  return {x, p, h, log: isLog, mass_error: mass, lowest: low, rows, zero};
 }
 
 export function fokkerPlanckHeston(m, T, ny = 300, nv = 160, nt = 600) {
@@ -611,17 +638,93 @@ function sabrVariance(m, t, v) {
   return Array.from({length: t.length - 1}, (_, i) => { const F = m.S0 * exp((m.r - m.q) * (t.at(-1) - (t[i] + t[i + 1]) / 2)), dt = t[i + 1] - t[i]; return p => k.sabr_tv(v[i][p], v[i + 1][p], F, m.beta, dt)[0]; });
 }
 
-export function simulate(m, t, dr, scheme = '') {
-  const n = t.length - 1, {N} = dr, {kind, r, q} = m, two = kind === 'heston' || kind === 'sabr', z = brownian(dr, t, two ? 2 : 1);
-  const S = [zeros(N).fill(m.S0)], out = {t, S, z, J: null, var: null};
+// log E[(Z - z0)^n; Z > z0] for a standard normal Z, and its slope in z0: the trapezium rule over log(Z - z0).
+function cutMoment(n, z0) {
+  const root = sqrt(z0 * z0 + 4 * (n + 1)), top = z0 > 0 ? 2 * (n + 1) / (root + z0) : (root - z0) / 2, step = 0.35 / sqrt(top * top + n + 1), lt = log(top), most = (n + 1) * lt - (top + z0) ** 2 / 2;
+  let sum = 0, slope = 0;
+  for (const way of [1, -1]) for (let i = way > 0 ? 0 : 1; i < 121; i++) {
+    const x = lt + way * i * step, y = exp(x), e = (n + 1) * x - (y + z0) ** 2 / 2 - most; if (e < -45) break;
+    const p = exp(e); sum += p; slope -= p * (y + z0);
+  }
+  return [most + log(sum * step) - 0.5 * log(2 * PI), slope / sum];
+}
+// log E[S'^2] / S^2 of driftless CEV over a step, with nu = 1/(2(1 - beta)) and lam = 2 nu^2 / w: exact, zero absorbing.
+function cevMoment(nu, lam) {
+  let total = 1, term = 1;
+  if (lam > 40) {    // the large-lam series, up to its smallest term
+    let over = 0; for (let j = 1; j < 400; j++) { const next = term * (j - 1 - nu) * (j - 1 - 2 * nu) / (j * lam); if (abs(next) < 1e-17 * over || (j > 2 * nu && abs(next) > abs(term))) break; term = next; over += term; }
+    return Math.log1p(over);
+  }
+  for (let j = 0; j < 2000; j++) { term *= (1 + 2 * nu + j) / (1 + nu + j) * lam / (j + 1); total += term; if (term < 1e-17 * total) break; }
+  return lgamma(1 + 2 * nu) - lgamma(1 + nu) - nu * log(lam) - lam + log(total);
+}
+// [a, b] where nothing is cut off, a sum of the normal's own moments: the quadrature would lose six digits of a - 1 here.
+function smallStep(n, w) {
+  const over = (m, e) => {    // E[(1 + sqrt(e) Z)^m] - 1 and its slope in log e
+    let total = 0, slope = 0, term = 1;
+    for (let j = 1; j < 400; j++) { const next = term * (m - 2 * j + 2) * (m - 2 * j + 1) / (2 * j) * e; if (abs(next) < 1e-17 * abs(total) || (2 * j > m && abs(next) > abs(term))) break; term = next; total += term; slope += j * term; }
+    return [total, slope];
+  }, want = cevMoment(n / 2, n * n / 2 / w);
+  let e = w / n ** 2;
+  for (let i = 0; i < 30; i++) {
+    const [two, dtwo] = over(2 * n, e), [one, done] = over(n, e), move = (Math.log1p(two) - 2 * Math.log1p(one) - want) / (dtwo / (1 + two) - 2 * done / (1 + one));
+    e *= exp(-move); if (abs(move) < 1e-15) break;
+  }
+  const a = sqrt(w / n ** 2 / e); return [a, n * log(a) + Math.log1p(over(n, e)[0])];
+}
+const ZERO_SHARE = 1e-4, CEV_NODES = 160, CEV_LO = log(1e-4);    // with more of the paths than ZERO_SHARE at zero, CEV's Greeks are taken by differences
+// (a - 1)/w and b/w of the step in sel/stochastic.sel at each log w: the cut-off normal with the step's exact mean and variance.
+function cevNodes(beta, logw) {
+  const n = 1 / (1 - beta);
+  return logw.map(l => {
+    const w = exp(l), want = cevMoment(n / 2, n * n / 2 / w), scale = sqrt(w) / n;
+    if (scale < 0.1) { const [a, b] = smallStep(n, w); return [(a - 1) / w, b / w]; }    // zero is ten standard moves away
+    let lo = -1.5 / scale - 5, hi = 40, z = max(lo, -1 / scale);
+    for (let i = 0; i < 60; i++) {    // Newton, kept inside the bracket
+      const [two, dtwo] = cutMoment(2 * n, z), [one, done] = cutMoment(n, z), off = two - 2 * one - want; if (off < 0) lo = z; else hi = z;
+      let next = z - off / (dtwo - 2 * done); if (!(next > lo && next < hi)) next = (lo + hi) / 2;
+      const still = abs(next - z) < 1e-13 * (1 + abs(z)); z = next; if (still) break;
+    }
+    return [(-z * scale - 1) / w, (cutMoment(n, z)[0] + n * log(scale)) / w];
+  });
+}
+const cevTables = new Map();
+// The spacing of the nodes in log w, and for each cell the cubics of a and b through the four nodes around it with their slopes in beta.
+export function cevTable(beta) {
+  let made = cevTables.get(beta); if (made) return made;
+  const h = (log(2e5 * (0.5 / (1 - beta)) ** 2) - CEV_LO) / (CEV_NODES - 1), at = Array.from({length: CEV_NODES + 2}, (_, i) => CEV_LO + h * (i - 1)), e = 5e-3 * min(beta, 1 - beta);
+  const y = cevNodes(beta, at), up = cevNodes(beta + e, at), dn = cevNodes(beta - e, at), slope = (i, c) => (up[i][c] - dn[i][c]) / (2 * e);
+  const cells = Array.from({length: CEV_NODES - 1}, (_, i) => [...[0, 1].flatMap(c => { const [y0, y1, y2, y3] = [0, 1, 2, 3].map(j => y[i + j][c]); return [y1, y2 - y0 / 3 - y1 / 2 - y3 / 6, (y0 + y2) / 2 - y1, (y3 - y0) / 6 + (y1 - y2) / 2]; }),
+    ...[0, 1].map(c => (slope(i + 1, c) + slope(i + 2, c)) / 2)]);
+  if (cevTables.size > 15) cevTables.delete(cevTables.keys().next().value);
+  made = {lo: CEV_LO, h, cells}; cevTables.set(beta, made); return made;
+}
+// One step of CEV as a function of S, dt and z: S and, for '_d' and '_tan', its first and second derivatives.
+function cevStep(m, which = '') {
+  const {r, q, sigma, beta, S0} = m;
+  if (!reachesZero(m)) { const step = which === '_tan' ? k.cev_tan : k.cev_step; return (S, dt, z) => step(S, r, q, sigma, beta, S0, dt, z); }
+  const {lo, h, cells} = cevTable(beta), step = k['cev_zero' + which], gone = [1e-8 * S0, 0, 0, 0, 0, 0, 0];
+  return (S, dt, z) => {
+    const y = (log(k.cev_w(S, r, q, sigma, beta, S0, dt)[0]) - lo) / h; if (y > cells.length) return gone;    // so close to zero that the step all but surely ends there
+    const i = Math.trunc(min(max(y, 0), cells.length - 1)), c = cells[i];
+    return step(S, r, q, sigma, beta, S0, dt, z, lo, lo + h * i, h, beta, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]);
+  };
+}
+// The variance the bridges use over each step: of log S, or where zero is in reach of the coordinate in which it is the same everywhere.
+const cevVariance = (m, t, S) => Array.from({length: t.length - 1}, (_, i) => { const v = m.sigma ** 2 * (t[i + 1] - t[i]); return reachesZero(m) ? () => v : p => v * (S[i][p] / m.S0) ** (2 * m.beta - 2); });
+
+export function simulate(m, t, dr, scheme = '', start = m.S0, given = null) {    // given: the normals, if drawn already
+  const n = t.length - 1, {N} = dr, {kind, r, q} = m, two = kind === 'heston' || kind === 'sabr', z = given ?? brownian(dr, t, two ? 2 : 1);
+  const S = [zeros(N).fill(start)], out = {t, S, z, J: null, var: null};
   const vars = f => Array.from({length: n}, (_, i) => f(i, t[i + 1] - t[i]));
   if (kind === 'gbm') {
     const step = scheme === 'milstein' ? k.gbm_mil_step : k.gbm_step;
     for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i]; for (let p = 0; p < N; p++) b[p] = step(a[p], r, q, m.sigma, dt, w[p])[0]; }
     out.var = vars((i, dt) => { const v = m.sigma ** 2 * dt; return () => v; });
   } else if (kind === 'cev') {
-    for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i]; for (let p = 0; p < N; p++) b[p] = k.cev_step(a[p], r, q, m.sigma, m.beta, m.S0, dt, w[p])[0]; }
-    out.var = vars((i, dt) => p => m.sigma ** 2 * (S[i][p] / m.S0) ** (2 * m.beta - 2) * dt);
+    const step = cevStep(m);
+    for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i]; for (let p = 0; p < N; p++) b[p] = step(a[p], dt, w[p])[0]; }
+    out.var = cevVariance(m, t, S);
   } else if (kind === 'heston') {
     const {kappa, theta, xi, rho} = m, v = [zeros(N).fill(m.v0)];
     for (let i = 0; i < n; i++) {
@@ -680,8 +783,8 @@ function value(m, g, sim, dr) {
     }
     return {y, dS, dvar};
   }
-  const v = sim.var, sabr = m.kind === 'sabr', line = s => exp(k.sabr_x(s, m.S0, m.beta)[0]);
-  if (sabr && ('B' in g || what.startsWith('lookback'))) S = S.map(row => row.map(line));    // the bridges run in SABR's own coordinate, whose exponential stands in for S; no pathwise Greeks come from it
+  const v = sim.var, bent = m.kind === 'sabr' || reachesZero(m), line = s => exp(k.sabr_x(s, m.S0, m.beta)[0]);
+  if (bent && ('B' in g || what.startsWith('lookback'))) S = S.map(row => row.map(line));    // the bridges run where the noise does not depend on S, whose exponential stands in for S; no pathwise Greeks come from it
   if (what.startsWith('lookback')) {
     if (!v) throw new Refused(`${g.name}: lookbacks are unsupported under ${m.kind}`);
     const side = K ? phi : -phi, best = S[0].slice(), where = new Int32Array(N).fill(-1), part = Array(N), y = zeros(N);
@@ -692,7 +795,7 @@ function value(m, g, sim, dr) {
         if (side * e > side * best[p]) { best[p] = e; where[p] = i; part[p] = o; }
       }
     }
-    if (sabr) for (let p = 0; p < N; p++) best[p] = k.sabr_S(log(best[p]), m.S0, m.beta)[0];
+    if (bent) for (let p = 0; p < N; p++) best[p] = k.sabr_S(log(best[p]), m.S0, m.beta)[0];
     for (let i = 0; i <= j; i++) into(i);
     for (let i = 0; i < j; i++) dvar[i] = zeros(N);
     for (let p = 0; p < N; p++) {
@@ -700,13 +803,13 @@ function value(m, g, sim, dr) {
       if (K) { on = phi * (best[p] - K) > 0 ? D * phi : 0; y[p] = on * (best[p] - K); } else { on = -phi * D; y[p] = D * phi * (ST[p] - best[p]); dS[j][p] += phi * D; }
       const i = where[p]; if (i < 0) dS[0][p] += on; else { const o = part[p]; dS[i][p] += on * o[1]; dS[i + 1][p] += on * o[2]; dvar[i][p] = on * o[3]; }
     }
-    return {y, dS: sabr ? null : dS, dvar};
+    return {y, dS: bent ? null : dS, dvar};
   }
   const on = fillN(N, p => phi * (ST[p] - K) > 0 ? D * phi : 0), y = fillN(N, p => on[p] * (ST[p] - K));
   if (!('B' in g)) return {y, dS: {[j]: on}, dvar};
   if (g.rebate) throw new Refused(`${g.name}: Monte Carlo has no rebates (the closed form and the PDE do)`);
   if (!v) throw new Refused(`${g.name}: barriers are unsupported under ${m.kind}`);
-  const side = g.barrier[0] === 'u' ? 1 : -1, B = sabr ? line(g.B) : g.B, into_ = g.barrier.endsWith('in'), alive = zeros(N), w = zeros(N), o = Array(j);
+  const side = g.barrier[0] === 'u' ? 1 : -1, B = bent ? line(g.B) : g.B, into_ = g.barrier.endsWith('in'), alive = zeros(N), w = zeros(N), o = Array(j);
   for (let i = 0; i <= j; i++) into(i);
   for (let i = 0; i < j; i++) dvar[i] = zeros(N);
   for (let p = 0; p < N; p++) {
@@ -715,13 +818,13 @@ function value(m, g, sim, dr) {
     alive[p] = a; const f = into_ ? 1 - a : a; w[p] = y[p] * f; dS[j][p] += on[p] * f;
     if (y[p]) for (let i = 0; i < j; i++) if (o[i][0] > 1e-14) { const rest = (into_ ? -1 : 1) * y[p] * a / o[i][0]; dS[i][p] += rest * o[i][1]; dS[i + 1][p] += rest * o[i][2]; dvar[i][p] = rest * o[i][3]; }
   }
-  return {y: w, dS: sabr ? null : dS, dvar, alive, plain: y};
+  return {y: w, dS: bent ? null : dS, dvar, alive, plain: y};
 }
 
 // One reverse sweep over each path: d(payoff) in S0, r, T and every model parameter.
 function adjoint(m, g, sim, val) {
   const {t, S, z, J} = sim, {kind, r, q} = m, N = S[0].length, j = index(t, g.T), {T} = g, names = kind === 'heston' ? ['kappa', 'theta', 'xi', 'rho'] : kind === 'cev' ? ['sigma', 'beta'] : ['sigma'];
-  const out = {S0: zeros(N), r: zeros(N), T: zeros(N)}; for (const n of names) out[n] = zeros(N); if (kind === 'heston') out.v0 = zeros(N);
+  const step = kind === 'cev' ? cevStep(m, reachesZero(m) ? '_d' : '') : null, out = {S0: zeros(N), r: zeros(N), T: zeros(N)}; for (const n of names) out[n] = zeros(N); if (kind === 'heston') out.v0 = zeros(N);
   for (let p = 0; p < N; p++) {
     let lam = val.dS[j]?.[p] ?? 0, lv = 0, gr = -T * val.y[p], gT = -r * val.y[p]; const acc = [0, 0, 0, 0];
     for (let i = j - 1; i >= 0; i--) {
@@ -731,7 +834,7 @@ function adjoint(m, g, sim, val) {
           const o = k.heston_step(S[i][p], sim.v[i][p], r, q, m.kappa, m.theta, m.xi, m.rho, dt, z[0][i][p], z[1][i][p]);
           for (let e = 0; e < 4; e++) acc[e] += lv * o[8 + e];
           gr += lam * o[3]; gT += (lam * o[5] + lv * o[12]) * w; lv = lam * o[2] + lv * o[7]; lam *= o[1];
-        } else if (kind === 'cev') { const o = k.cev_step(S[i][p], r, q, m.sigma, m.beta, m.S0, dt, z[0][i][p]); acc[0] += lam * o[4]; acc[1] += lam * o[5]; gr += lam * o[2]; gT += lam * o[6] * w; lam *= o[1]; }
+        } else if (kind === 'cev') { const o = step(S[i][p], dt, z[0][i][p]); acc[0] += lam * o[4]; acc[1] += lam * o[5]; gr += lam * o[2]; gT += lam * o[6] * w; lam *= o[1]; }
         else { const o = J ? k.jump_step(S[i][p], r, q, m.sigma, sim.comp, dt, z[0][i][p], J[i][p]) : k.gbm_step(S[i][p], r, q, m.sigma, dt, z[0][i][p]); acc[0] += lam * o[4]; gr += lam * o[2]; gT += lam * o[J ? 6 : 5] * w; lam *= o[1]; }
       }
       if (kind === 'gbm' && val.dvar[i]) { acc[0] += val.dvar[i][p] * 2 * m.sigma * dt; gT += val.dvar[i][p] * m.sigma ** 2 * w; }
@@ -802,16 +905,42 @@ function smoothed(m, g, sim, mixed) {
     }
     return o;
   }
-  const {sigma, beta} = m, D = exp(-r * t[j - 1]), law = digital ? k.cev_last_digital : k.cev_last; o.sigma = zeros(N);
+  const {sigma, beta} = m, D = exp(-r * t[j - 1]), law = digital ? k.cev_last_digital : k.cev_last, step = cevStep(m, '_tan'); o.sigma = zeros(N);
   for (let p = 0; p < N; p++) {
     let a = 1, b = 0, aa = 0, ab = 0, bb = 0;    // dS/dS0, dS/dsigma and the second derivatives, step by step
     for (let i = 0; i < j; i++) {
-      const dt = t[i + 1] - t[i], [, fS, fs, fSS, fSs, fss] = i < j - 1 ? k.cev_tan(x[i][p], r, q, sigma, beta, S0, dt, z[0][i][p]) : law(x[i][p], K, dt, r, q, sigma, beta, S0, phi);
+      const dt = t[i + 1] - t[i], [, fS, fs, fSS, fSs, fss] = i < j - 1 ? step(x[i][p], dt, z[0][i][p]) : law(x[i][p], K, dt, r, q, sigma, beta, S0, phi);
       [aa, ab, bb] = [fSS * a * a + fS * aa, (fSS * b + fSs) * a + fS * ab, fSS * b * b + 2 * fSs * b + fss + fS * bb]; b = fS * b + fs; a *= fS;
     }
     o.S0[p] = D * a; o.SS[p] = D * aa; o.sigma[p] = D * b; o.Ss[p] = D * ab; o.ss[p] = D * bb;
   }
   return o;
+}
+
+// The Greeks of a CEV leg when paths reach zero, by central differences on the same draws. The derivative of a path dies with it
+// at zero, and what the survivors carry instead sits in a few huge ones, so an average of derivatives does not settle.
+// A path from S0 e^x at volatility sigma e^y is e^(y/c) times the one from S0 e^(x - y/c) at sigma, c = 1 - beta. So the paths
+// from S0 e^h and S0 e^-h give both orders in S0 and sigma; r, T and beta take a pair of their own each. near keeps them all.
+function bumped(m, g, sim, dr, near) {
+  const {t} = sim, {S0, sigma} = m, c = 1 - m.beta, {N} = dr, h = 0.2 * min(1, sigma * sqrt(g.T));    // wide, because two such paths may part at zero for good, which costs a second difference a variance of order h^-3
+  const paths = (name, side) => near[name + side + (name === 'S0' ? h : '')] ??= (() => {
+    if (name === 'S0') return [m, simulate(m, t, dr, '', S0 * exp(side * h), sim.z)];
+    const size = {r: 0.01, beta: 0.1 * min(m.beta, c), T: 0.05}[name], there = name === 'T' ? m : {...m, [name]: m[name] + side * size};
+    return [there, simulate(there, name === 'T' ? t.map(s => s * (1 + side * size)) : t, dr, '', S0, sim.z)];
+  })();
+  const at_ = (s, grow) => { const got = s ? paths('S0', s)[1] : sim, f = exp(grow * h); return value(m, g, {...got, S: grow ? got.S.map(row => row.map(v => v * f)) : got.S}, dr).y; };
+  const mid = at_(0, 0), up = at_(1, 0), dn = at_(-1, 0), wide = at_(-1, 1), slim = at_(1, -1), far = at_(0, 1), back = at_(0, -1);
+  const slopes = (hi, lo, x, e) => {    // both derivatives at x, from its values at x e^e, x and x e^-e
+    const a = x * Math.expm1(e), b = -x * Math.expm1(-e), w = a * b * (a + b);
+    return [fillN(N, p => (b * b * (hi[p] - mid[p]) + a * a * (mid[p] - lo[p])) / w), fillN(N, p => 2 * (b * (hi[p] - mid[p]) - a * (mid[p] - lo[p])) / w)];
+  };
+  const out = {}; [out.S0, out.SS] = slopes(up, dn, S0, h); [out.sigma, out.ss] = slopes(wide, slim, sigma, c * h);
+  out.Ss = fillN(N, p => (far[p] + back[p] - up[p] - dn[p] - wide[p] - slim[p] + 2 * mid[p]) / (2 * h * c * h) / (S0 * sigma));
+  for (const name of ['r', 'T', 'beta']) {
+    const [[a, hi], [b, lo]] = [1, -1].map(side => paths(name, side)), T = [hi, lo].map(s => g.T * s.t.at(-1) / t.at(-1)), width = name === 'T' ? T[0] - T[1] : a[name] - b[name];
+    const y = value(a, {...g, T: T[0]}, hi, dr).y, x = value(b, {...g, T: T[1]}, lo, dr).y; out[name] = fillN(N, p => (y[p] - x[p]) / width);
+  }
+  return out;
 }
 
 function extraControls(m, g, sim, dr, ST) {
@@ -843,7 +972,7 @@ export function monteCarlo(deck, paths = deck.mc.paths) {
   if (m.kind === 'basket') return mcBasket(deck, dr);
   if (RATES.has(m.kind)) return mcRates(deck, dr);
   const steps = Math.trunc(o.steps), {r, q, S0} = m, straight = legs.filter(g => g.ex === 'european'), out = {legs: {}, paths: N}, total = zeros(N);
-  let sim, smooth, mixed;
+  let sim, smooth, mixed; const near = {};
   if (straight.length) {
     const t = grid(m, straight, steps), n = t.length - 1;
     sim = simulate(m, t, dr); smooth = m.kind === 'heston' ? simulate(m, t, dr, 'truncation') : sim;
@@ -858,11 +987,13 @@ export function monteCarlo(deck, paths = deck.mc.paths) {
     book(val.y, g.qty);
     const ST = sim.S[index(sim.t, g.T)], D = exp(-r * g.T), ctl = [ST.map(s => s * D - S0 * exp(-q * g.T)), ...extraControls(m, g, sim, dr, ST)], [PV, se] = estimate(val.y, ctl), res = {PV, se};
     let adj = {};
-    if (val.dS && m.kind !== 'sabr' && (m.kind === 'gbm' || !Object.keys(val.dvar).length)) {
+    const ends = sim.S[index(sim.t, g.T)], zero = reachesZero(m) && mean(ends.map(s => +(s < 1e-6 * S0))) > ZERO_SHARE;
+    if (zero) { if (!('B' in g) && !g.kind.startsWith('lookback')) adj = bumped(m, g, sim, dr, near); }
+    else if (val.dS && m.kind !== 'sabr' && (m.kind === 'gbm' || !Object.keys(val.dvar).length)) {
       adj = adjoint(m, g, smooth, smooth === sim ? val : value(m, g, smooth, dr));
       if (m.kind === 'gbm' && !g.kind.startsWith('lookback')) { const {SS, Ss, ss} = secondOrder(m, g, sim, val); Object.assign(adj, {SS, Ss, ss}); }
     } else if (m.kind === 'gbm' && !val.dS) adj = secondOrder(m, g, sim, val);
-    if (['cev', 'heston'].includes(m.kind) && endsOnly(g)) Object.assign(adj, smoothed(m, g, sim, mixed));    // better too than the pathwise first order, which steps the variance more crudely
+    if (!zero && ['cev', 'heston'].includes(m.kind) && endsOnly(g)) Object.assign(adj, smoothed(m, g, sim, mixed));    // better too than the pathwise first order, which steps the variance more crudely
     for (const n in adj) { const [a, b] = estimate(adj[n], ctl.slice(0, 1)); res[SHOWN[n]] = n === 'T' ? -a : a; res[SHOWN[n] + '_se'] = b; }
     if ('d_v0' in res) { res.Vega = 2 * sqrt(m.v0) * res.d_v0; res.Vega_se = 2 * sqrt(m.v0) * res.d_v0_se; }
     out.legs[g.name] = res;
@@ -874,7 +1005,7 @@ export function monteCarlo(deck, paths = deck.mc.paths) {
 export function ensemble(deck, sim) {
   const {model: m, legs, mc} = deck, {t, S} = sim, N = S[0].length, dr = new Draws(N, mc.seed), n = t.length - 1, out = {legs: {}, paths: N}, total = zeros(N);
   if (m.kind === 'gbm') sim.var = Array.from({length: n}, (_, i) => { const v = m.sigma ** 2 * (t[i + 1] - t[i]); return () => v; });
-  if (m.kind === 'cev') sim.var = Array.from({length: n}, (_, i) => p => m.sigma ** 2 * (S[i][p] / m.S0) ** (2 * m.beta - 2) * (t[i + 1] - t[i]));
+  if (m.kind === 'cev') sim.var = cevVariance(m, t, S);
   if (m.kind === 'heston') sim.var = Array.from({length: n}, (_, i) => p => (sim.v[i][p] + sim.v[i + 1][p]) / 2 * (t[i + 1] - t[i]));
   out.martingale = estimate(S[n].map(s => s * exp(-(m.r - m.q) * t[n]) / m.S0 - 1));
   for (const g of legs) {
@@ -889,9 +1020,10 @@ export function ensemble(deck, sim) {
 
 // Largest gap between the sorted sample and a density's distribution function.
 export function ksDistance(sample, fp) {
-  const s = sample.slice().sort(), {x, p, h} = fp, c = zeros(p.length + 1); for (let i = 0; i < p.length; i++) c[i + 1] = c[i] + p[i] * h;
+  const s = sample.slice().sort(), {x, p, h} = fp, c = zeros(p.length + 1); c[0] = fp.zero ?? 0; for (let i = 0; i < p.length; i++) c[i + 1] = c[i] + p[i] * h;
   let worst = 0;
-  for (let i = 0; i < s.length; i++) { const y = ((fp.log ? log(s[i]) : s[i]) - x[0]) / h + 0.5, j = min(p.length - 1, max(0, Math.floor(y))), F = c[j] + p[j] * h * min(1, max(0, y - j)); worst = max(worst, abs(F - i / s.length), abs(F - (i + 1) / s.length)); }
+  for (let i = 0; i < s.length; i++) { const y = ((fp.log ? log(s[i]) : s[i]) - x[0]) / h + 0.5, j = min(p.length - 1, max(0, Math.floor(y))); if (c[0] && y < 0 && log(s[i + 1]) < x[0] - h / 2) continue;    // all that is at zero counts at once
+    const F = c[j] + p[j] * h * min(1, max(0, y - j)); worst = max(worst, c[0] && y < 0 ? 0 : abs(F - i / s.length), abs(F - (i + 1) / s.length)); }
   return worst;
 }
 

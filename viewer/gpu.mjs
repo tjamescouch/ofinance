@@ -2,7 +2,7 @@
 // Only paths come from here. Payoffs, means and tail quantiles are taken from them in float64 (ensemble in finance.mjs).
 import wgsl from './stochastic.wgsl.mjs';
 import {SOBOL, ERFC} from './tables.mjs';
-import {REPS, bridge, cholesky} from './finance.mjs';
+import {REPS, bridge, cholesky, cevTable} from './finance.mjs';
 import {merton_comp, kou_comp, hw_shift} from './stochastic.sel.mjs';
 
 const f = x => { const s = String(Math.fround(x)); return /[.e]/.test(s) ? s : s + '.0'; };
@@ -50,7 +50,12 @@ fn normal(dim: u32) -> f32 { let x = bits(dim); if (x < 0x80000000u) { return ta
 const ou = (kappa, theta, sigma) => `let o = ou_step(S, ${[kappa, theta, sigma].map(f)}, dt); S = o[0] + o[1] * z;`;
 const STEP = {    // one step from S (and v) to the next; z and y are standard normals
   gbm: m => `S = gbm_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, dt, z)[0];`,
-  cev: m => `S = cev_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, ${f(m.beta)}, ${f(m.S0)}, dt, z)[0];`,
+  cev: m => {
+    const a = `S, ${[m.r, m.q, m.sigma, m.beta, m.S0].map(f)}, dt`; if (!(m.beta < 0.99)) return `S = cev_step(${a}, z)[0];`;
+    const {lo, h, cells} = cevTable(m.beta);
+    return `let y = (log(cev_w(${a})[0]) - ${f(lo)}) / ${f(h)}; let c = u32(clamp(y, 0.0, ${f(cells.length - 1)})); let A = CEV_A[c]; let B = CEV_B[c];
+      if (y > ${f(cells.length)}) { S = ${f(1e-8 * m.S0)}; } else { S = cev_zero(${a}, z, ${f(lo)}, ${f(lo)} + ${f(h)} * f32(c), ${f(h)}, ${f(m.beta)}, A.x, A.y, A.z, A.w, B.x, B.y, B.z, B.w, 0.0, 0.0)[0]; }`;
+  },
   heston: m => { const a = [m.kappa, m.theta, m.xi].map(f), rq = [m.r, m.q].map(f); return `let w = qe_step(v, ${a}, dt, z)[0]; S *= exp(qe_logS(v, w, ${rq}, ${a}, ${f(m.rho)}, dt, y)[0]); v = w;`; },
   sabr: m => `let o = sabr_step(S, v, ${f(m.beta)}, ${f(m.nu)}, ${f(m.rho)}, dt, y, z); S = o[0]; v = o[1];`,
   vasicek: m => ou(m.kappa, m.theta, m.sigma), hullwhite: m => ou(m.kappa, 0, m.sigma),
@@ -72,6 +77,9 @@ const FROM = {
   basket: (m, t, assets) => ({S: assets.reduce((s, a) => s + a.w * a.S0, 0)}),
 };
 
+// The table behind CEV's step, as constants of the shader.
+const cevCells = m => { if (m.kind !== 'cev' || !(m.beta < 0.99)) return ''; const {cells} = cevTable(m.beta), rows = at => cells.map(c => `vec4<f32>(${c.slice(at, at + 4).map(f)})`); return `var<private> CEV_A: array<vec4<f32>, ${cells.length}> = array<vec4<f32>, ${cells.length}>(${rows(0)});\nvar<private> CEV_B: array<vec4<f32>, ${cells.length}> = array<vec4<f32>, ${cells.length}>(${rows(4)});`; };
+
 const shader = (deck, n, factors, keep, from) => { const m = deck.model, A = deck.assets ?? []; return `
 struct Params { seed: u32, first: u32, half: u32, stride: u32 }
 @group(0) @binding(0) var<uniform> P: Params;
@@ -82,6 +90,7 @@ struct Params { seed: u32, first: u32, half: u32, stride: u32 }
 const N = ${n}u;
 const ERFC = array<f32, 14>(${Array.from(ERFC.slice(0, 14), f)});
 ${RANDOM}${wgsl}
+${cevCells(m)}
 const F = ${factors}u;
 var<private> W: array<f32, ${factors * (n + 1)}>;    // factor after factor
 ${A.length ? `var<private> X: array<f32, ${A.length}>;` : ''}

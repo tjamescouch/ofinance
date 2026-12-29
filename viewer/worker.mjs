@@ -70,14 +70,15 @@ async function cloud(id, deck) {
   const {t, S} = sim, n = t.length - 1, N = S[0].length, rows = 160, sorted = S[n].slice().sort(), marks = !equity ? [] : legs.flatMap(g => [g.K, g.B]).filter(Boolean);
   let lo = Math.min(sorted[Math.floor(N * 0.001)], S[0][0], ...marks), hi = Math.max(sorted[Math.floor(N * 0.998)], S[0][0], ...marks); const pad = 0.06 * (hi - lo) || 1; lo -= pad; hi += pad;
   const count = (v, w) => { const h = new Float32Array(rows), up = rows / (hi - lo); for (let p = 0; p < N; p++) { const b = Math.floor((v[p] - lo) * up); if (b >= 0 && b < rows) h[b] += w ? w[p] * N : 1; } return h; };
-  const spread = h => h.map(c => c / N / ((hi - lo) / rows)), columns = S.map(v => count(v)), density = spread(columns[n]), few = 48, lines = Array.from({length: few}, (_, i) => Float32Array.from(S, s => s[Math.floor((i + 0.5) * N / few)]));
+  const spread = h => h.map(c => c / N / ((hi - lo) / rows)), columns = S.map(v => count(v)), zero = m.kind === 'cev' ? S[n].reduce((c, s) => c + (s < 1e-6 * m.S0), 0) / N : 0;    // paths absorbed at zero are told in words: as a bar they would flatten the rest
+  const density = spread(zero ? count(S[n].filter(s => s >= 1e-6 * m.S0)) : columns[n]), few = 48, lines = Array.from({length: few}, (_, i) => Float32Array.from(S, s => s[Math.floor((i + 0.5) * N / few)]));
   let fp = null;
   try {
-    const d = f.fokkerPlanck(m, t[n]); fp = {x: Array.from(d.x, d.log ? Math.exp : v => v), p: Array.from(d.p, (p, i) => d.log ? p / Math.exp(d.x[i]) : p), mass_error: d.mass_error, lowest: d.lowest, ks: f.ksDistance(S[n], d)};
+    const d = f.fokkerPlanck(m, t[n]); fp = {x: Array.from(d.x, d.log ? Math.exp : v => v), p: Array.from(d.p, (p, i) => d.log ? p / Math.exp(d.x[i]) : p), zero: d.zero, mass_error: d.mass_error, lowest: d.lowest, ks: f.ksDistance(S[n], d)};
   } catch (e) { if (!(e instanceof Refused)) throw e; }
   const vol = equity ? f.volSurface(m, [0], [t[n]]).iv[0][0] : NaN;
   drawn = equity ? {id, deck, sim, vol, columns: w => S.map(v => count(v, w)), density: spread} : null;
-  post(id, 'cloud', {vol, t, lo, hi, rows, columns, density, lines, fp, by, why, ms, paths: N, summary, unit: RATES.has(m.kind) ? 'r' : m.kind === 'basket' ? 'basket value' : 'S'});
+  post(id, 'cloud', {vol, zero, t, lo, hi, rows, columns, density, lines, fp, by, why, ms, paths: N, summary, unit: RATES.has(m.kind) ? 'r' : m.kind === 'basket' ? 'basket value' : 'S'});
   if (drawn && tilt !== null) post(id, 'tilt', lean(drawn));
 }
 

@@ -51,6 +51,24 @@ cev_step(S, r, q, sigma, beta, Sref, dt, z) =
   max(1e-8 * Sref, S + gbm_mu(S, r, q) * dt + cev_sig(S, sigma, beta, Sref) * sqrt(dt) * z
     + cev_mil(S, sigma, beta, Sref) * dt * (z * z - 1.0))
 
+-- Below beta = 1 a CEV path can reach zero, and stays there. Milstein's step knows nothing of that, and below beta = 1/2 its
+-- second term is unbounded near zero. Seen as S^(1 - beta) the noise does not depend on the level, so this step is a normal
+-- number there, cut off at zero: S grows by exp((r - q) dt - b) (a + z sqrt(w) / n)^n, n = 1/(1 - beta), and is absorbed where
+-- the bracket is not positive. a and b give S its exact mean and variance over the step. They depend on w and beta alone and
+-- have no elementary form, so the engines tabulate (a - 1)/w and b/w over log w, and pass the cubic of each from node l on, whose
+-- cell log w is in. h is the spacing, lo the first node; da and db are the slopes in beta at beta = beta0.
+-- w is the variance of log S over the step, on the clock on which the drift is only a factor.
+cev_w(S, r, q, sigma, beta, Sref, dt) =
+  sigma * sigma * dt * grow(2.0 * (r - q) * (beta - 1.0) * dt) * exp(2.0 * (beta - 1.0) * log(S / Sref))
+cev_zero(S, r, q, sigma, beta, Sref, dt, z, lo, l, h, beta0, a0, a1, a2, a3, b0, b1, b2, b3, da, db) =
+  max(1e-8 * Sref, (S > 1.000001e-8 * Sref) * (x > 0.0) * S * exp((r - q) * dt - b * w + n * log(max(x, 1e-30))))
+  where w = cev_w(S, r, q, sigma, beta, Sref, dt)
+        n = 1.0 / (1.0 - beta)
+        u = (max(log(w), lo) - l) / h
+        a = a0 + u * (a1 + u * (a2 + u * a3)) + da * (beta - beta0)
+        b = b0 + u * (b1 + u * (b2 + u * b3)) + db * (beta - beta0)
+        x = 1.0 + a * w + z * sqrt(w) / n
+
 -- Heston by full truncation: v may go below zero, but only its positive part is ever used.
 heston_S(S, v, r, q, dt, z) = S * exp((r - q - 0.5 * vp) * dt + sqrt(vp * dt) * z)
   where vp = max(v, 1e-12)
