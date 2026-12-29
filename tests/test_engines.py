@@ -271,7 +271,7 @@ def test_calibration_recovers_a_noise_free_surface(kind):
 
 
 def test_arbitrage_is_named():
-    text = (js.ROOT / "examples" / "calibrate_svi.deck").read_text()
+    text = (js.ROOT / "examples" / "files" / "calibrate_svi" / "calibrate_svi.deck").read_text()
     for r in (f.calibrate(f.parse(text)), js.run({"x": {"do": "calibrate", "deck": text}})["x"]):
         assert any("calendar arbitrage between T=0.5 and T=1" in w for w in r["warnings"])
     spike = quotes(lambda K, T: {80: 0.6, 90: 0.2, 100: 0.2, 110: 0.2, 120: 0.6}[K], "svi")

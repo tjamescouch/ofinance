@@ -1809,7 +1809,7 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
     import pathlib
     ap = argparse.ArgumentParser(description="Price a deck with the reference engine.")
-    ap.add_argument("deck", type=pathlib.Path, help="a deck file, such as examples/condor.deck")
+    ap.add_argument("deck", type=pathlib.Path, help="a deck file, such as examples/files/condor/condor.deck")
     text = ap.parse_args(argv).deck.read_text()
     try:
         deck = parse(text)
