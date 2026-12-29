@@ -15,7 +15,8 @@ let view = 'payoff', leg = null, trace = {payoff: 'Gamma', smile: 'implied', pde
 // --- jobs: one worker answers drags, one does the long work. The drag worker only ever has one frame in hand. ---
 const quick = new Worker('worker.mjs', {type: 'module'}), full = new Worker('worker.mjs', {type: 'module'});
 let busy = false, waiting = null, timer = 0;
-function ask(text) { if (busy) { waiting = text; return; } busy = true; quick.postMessage({id: ++job, text, quick: true}); }
+const working = on => stage.setAttribute('aria-busy', on);    // from the first request until the full solve is done
+function ask(text) { working(true); if (busy) { waiting = text; return; } busy = true; quick.postMessage({id: ++job, text, quick: true}); }
 quick.onmessage = ({data}) => {
   busy = false;
   if (data.part === 'frame') { R.deck = data.deck; R.book = {data: data.book}; for (const g of data.deck.legs) { const had = R.price?.legs[g.name]; R.price ??= {legs: {}}; R.price.legs[g.name] = {closed: null, pde: null, tele: had?.tele, best: data.legs[g.name] ?? had?.best, stale: true, mc: had?.mc}; } R.frameMs = data.ms; render(); }
@@ -24,24 +25,24 @@ quick.onmessage = ({data}) => {
 };
 let current = 0;
 export function run() {
-  clearTimeout(timer); timer = 0; current = ++job; R.pending = true; $('status').textContent = 'computing';
+  clearTimeout(timer); timer = 0; current = ++job; R.pending = true; working(true); $('status').textContent = 'computing';
   document.body.classList.add('stale');    // what is on screen belongs to the deck before this one
   full.postMessage({id: current, text: deckBox.value, view, leg});
 }
 full.onmessage = ({data: {id, part, ...d}}) => {
   if (id !== current) return;
   document.body.classList.remove('stale');
-  if (part === 'refused' || part === 'error') { R = {refused: d.message}; notice(d.message, true); $('status').textContent = part === 'error' ? 'failed' : 'refused'; if (part === 'error') console.error(d.stack); render(); say(d.message); return; }
+  if (part === 'refused' || part === 'error') { working(false); R = {refused: d.message}; notice(d.message, true); $('status').textContent = part === 'error' ? 'failed' : 'refused'; if (part === 'error') console.error(d.stack); render(); say(d.message); return; }
   if (part === 'price') { R = {deck: d.deck, price: d.price, pending: true}; if (leg && !d.deck.legs.some(g => g.name === leg)) leg = null; notice(); }
   else if (part === 'mc') { R.mc = d.mc; for (const [n, r] of Object.entries(d.mc.legs)) { const p = R.price.legs[n]; p.mc = r; p.best ??= r.refused ? null : r; if (!p.closed && !p.pde && !r.refused) p.tele = telemetry(R.deck.model, R.deck.legs.find(g => g.name === n), r); } }
   else if (part === 'cloud') { R.cloud = d; if (!d.refused) d.image = phosphor(d.columns, d.rows); notice(); }
-  else if (part === 'done') { R.pending = false; R.ms = d.ms; summary(); }
+  else if (part === 'done') { working(false); R.pending = false; R.ms = d.ms; summary(); }
   else R[part] = d;
   if (part === 'book' && d.data) { const has = n => Object.values(d.data.legs).some(l => l[n].some(Number.isFinite)); if (!has(trace.payoff)) trace.payoff = ['Gamma', 'Delta', 'Rho', ...GREEKS].find(has) ?? 'Gamma'; }
   if (part === 'calibration') notice();
   render();
 };
-for (const w of [quick, full]) w.onerror = e => { notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
+for (const w of [quick, full]) w.onerror = e => { working(false); notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
 
 let spoken = 0;
 function say(text) { clearTimeout(spoken); spoken = setTimeout(() => { $('live').textContent = text; }, 250); }

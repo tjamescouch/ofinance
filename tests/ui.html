@@ -12,7 +12,7 @@ const load = async hash => {
 };
 const $ = s => page.contentDocument.querySelector(s), all = s => [...page.contentDocument.querySelectorAll(s)];
 const until = async (what, test, ms = 30000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(40)) if (test()) return; throw new Error(`timed out waiting for ${what}; status: ${$('#status').textContent}`); };
-const idle = () => until('the deck to finish', () => !/computing|starting/.test($('#status').textContent) && !$('.stale'));
+const idle = () => until('the deck to finish', () => $('#stage').getAttribute('aria-busy') === 'false');
 const ink = () => { const c = $('#scope'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 90; return n; };
 const preset = async k => { const s = $('#preset'); s.value = k; s.dispatchEvent(new Event('change')); await sleep(80); await idle(); };
 try {
