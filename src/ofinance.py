@@ -5,6 +5,7 @@ from sel/stochastic.sel (as _stochastic_gen here), and both draw the same random
 """
 from __future__ import annotations
 
+import functools
 import math
 import re
 
@@ -461,6 +462,26 @@ def mean_payoff(leg: dict, x: np.ndarray, h: float) -> np.ndarray:
     return phi * ((np.exp(b) - np.exp(a)) - leg["K"] * (b - a)) / h
 
 
+def near_zero(m: dict, T: float) -> float:
+    """log S/S0 so low that CEV gets back up from it within T once in a thousand times: the lower edge of the grids in log S."""
+    nu = 0.5 / (1 - m["beta"])
+    return min(0.0, math.lgamma(nu + 1) + nu * math.log(m["sigma"] ** 2 * T / (2 * nu * nu))) - math.log(1e3)
+
+
+def upper(m: dict, x: float, wide: float) -> float:
+    """log S/S0 after wide standard moves up from x = log S/S0, in the coordinate where CEV's noise does not depend on S."""
+    c = 1 - m["beta"]
+    return math.log(math.exp(c * x) + c * wide) / c
+
+
+def level_differences(mu: np.ndarray, a: np.ndarray, h: float) -> tuple[np.ndarray, np.ndarray]:
+    """The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S: near zero
+    CEV is so fast that anything less would move the forward."""
+    g = math.exp(h)
+    two, one = 2 * a / (g - 1 / g), (mu + a) / (g - 1 / g)
+    return two / (1 - 1 / g) - one, two / (g - 1) + one
+
+
 def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = False) -> dict:
     """Crank-Nicolson for the Feynman-Kac equation in log S, after Rannacher's four damping half-steps.
 
@@ -481,6 +502,8 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         wide *= guide(m, 0, 0, T) / m["sigma"]
     x0 = math.log(S0)
     lo, hi = min(x0, math.log(K)) - wide, max(x0, math.log(K)) + wide
+    if reaches_zero(m):    # zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one
+        lo, hi = max(lo, min(x0 + near_zero(m, T), math.log(K / 1e3))), min(hi, x0 + upper(m, max(x0, math.log(K)) - x0, wide))
     n = int(nx)
     up_b = down_b = False
     if "B" in leg:
@@ -497,10 +520,16 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         law, above, below = jump_law(m, h, n)
         far = len(law) // 2
         mu = mu - m["lambda"] * (law @ np.exp(h * np.arange(-far, far + 1)) + above[0] * above[1] + below[0] * below[1] - 1)
-    sub, dia, sup = a / h**2 - mu / (2 * h), -2 * a / h**2 - r, a / h**2 + mu / (2 * h)
-    d_ops = [(as_ / h**2 - mus / (2 * h), -2 * as_ / h**2, as_ / h**2 + mus / (2 * h)), (-mur / (2 * h), -np.ones(n + 1), mur / (2 * h))]
-    rebate = leg.get("rebate", 0.0)
     g = math.exp(h)
+
+    def differences(mu, a, r):
+        if reaches_zero(m):
+            down, up = level_differences(mu, a, h)
+            return down, -down - up - r, up
+        return a / h**2 - mu / (2 * h), -2 * a / h**2 - r, a / h**2 + mu / (2 * h)
+    sub, dia, sup = differences(mu, a, r)
+    d_ops = [differences(mus, as_, 0.0), differences(mur, 0.0 * a, np.ones(n + 1))]
+    rebate = leg.get("rebate", 0.0)
 
     def close(op, value_up, value_dn):
         """Folds the two end nodes into their neighbours: V linear in S outside, or V given at a barrier."""
@@ -857,6 +886,8 @@ def fokker_planck(m: dict, T: float, nx: int = 400, nt: int = 0) -> dict:
         sd, x0 = m["sigma"] * math.sqrt(T), math.log(m["S0"])
         lo, hi = x0 - 8 * sd - abs(m["r"] - m["q"]) * T, x0 + 8 * sd + abs(m["r"] - m["q"]) * T
         lo -= 6 * sd if m["kind"] == "cev" else 0
+        if reaches_zero(m):    # above beta = 1/2 the density piles up at zero, so the grid goes further down
+            lo, hi = max(lo, x0 + near_zero(m, T) - math.log(1e3) * min(1, max(0, 0.5 / (1 - m["beta"]) - 1))), x0 + upper(m, 0, 8 * sd) + abs(m["r"] - m["q"]) * T
         gen = lambda y: (lambda o: (o[0], o[3]))(coefs(m, y))
     else:
         raise Refused(f"no forward equation for {m['kind']}")
@@ -868,26 +899,38 @@ def fokker_planck(m: dict, T: float, nx: int = 400, nt: int = 0) -> dict:
         x = lo + h * (np.arange(nx + 1) + 0.5)
     mu, a = gen((x[1:] + x[:-1]) / 2)
     lo_, di, up = chang_cooper(np.broadcast_to(mu, nx), np.broadcast_to(a, nx), np.broadcast_to(gen(x)[1], nx + 1), h, np.full(nx + 1, h))
+    if reaches_zero(m):    # the transpose of the PDE's own differences; what leaves by the lower edge has reached zero, and stays there
+        down, rise = level_differences(*gen(x), h)
+        rise[-1] = 0
+        lo_, di, up = np.r_[0, rise[:-1]], -down - rise, np.r_[down[1:], 0]
     p = np.zeros(nx + 1)
     i = min(int((x0 - x[0]) / h + 1e-9), nx - 1)
     f = (x0 - x[i]) / h
     p[i], p[i + 1] = (1 - f) / h, f / h
     # Crank-Nicolson keeps p >= 0 while dt max|A_ii| <= 2; a few implicit steps first spread the point.
+    # Near zero CEV moves so fast that this would take millions of steps: there a cell is solved implicitly as far as p >= 0 needs.
     nt = max(int(nt), math.ceil(T * float(np.max(-di)) / 2), 100)
-    dt, mass, low, rows, every = T / nt, 0.0, 0.0, [], max(1, nt // 64)
+    nt = min(nt, 2000) if reaches_zero(m) else nt
+    dt, mass, low, rows, every, zero = T / nt, 0.0, 0.0, [], max(1, nt // 64), 0.0
+    now = np.minimum(0.5, 1 / np.maximum(-di * dt, 1e-300))    # the explicit share of each cell's step
+    leak = -(di + np.r_[lo_[1:], 0] + np.r_[0, up[:-1]])[0]    # the rate at which the lowest cell empties into zero
     for s in range(nt):
         if s < 2:
             for _ in range(2):
                 p = tri_solve(-dt / 2 * lo_, 1 - dt / 2 * di, -dt / 2 * up, p)
+                zero += dt / 2 * h * leak * p[0]
         else:
-            rhs = (1 + dt / 2 * di) * p
-            rhs[1:] += dt / 2 * lo_[1:] * p[:-1]
-            rhs[:-1] += dt / 2 * up[:-1] * p[1:]
-            p = tri_solve(-dt / 2 * lo_, 1 - dt / 2 * di, -dt / 2 * up, rhs)
-        mass, low = max(mass, abs(p.sum() * h - 1)), min(low, float(p.min()))
+            part = now * p
+            rhs = p + dt * di * part
+            rhs[1:] += dt * lo_[1:] * part[:-1]
+            rhs[:-1] += dt * up[:-1] * part[1:]
+            then = dt * (1 - now)
+            p = tri_solve(-np.r_[0, then[:-1]] * lo_, 1 - then * di, -np.r_[then[1:], 0] * up, rhs)
+            zero += h * leak * (dt * part[0] + then[0] * p[0])
+        mass, low = max(mass, abs(p.sum() * h + zero - 1)), min(low, float(p.min()))
         if s % every == every - 1 or s == nt - 1:
             rows.append(((s + 1) * dt, p.copy()))
-    return {"x": x, "p": p, "h": h, "log": m["kind"] in ("gbm", "cev"), "mass_error": mass, "lowest": low, "rows": rows}
+    return {"x": x, "p": p, "h": h, "log": m["kind"] in ("gbm", "cev"), "mass_error": mass, "lowest": low, "rows": rows, "zero": zero}
 
 
 def fokker_planck_heston(m: dict, T: float, ny: int = 300, nv: int = 160, nt: int = 600) -> dict:
@@ -1064,14 +1107,127 @@ def jumps(m: dict, dr: Draws, dt: float, dim: int) -> np.ndarray:
     return J
 
 
-def simulate(m: dict, t: np.ndarray, dr: Draws, scheme: str = "") -> dict:
-    """Paths of S on the grid t: S[i, path]; var[i] is the log variance of step i, J[i] its jump."""
+def reaches_zero(m: dict) -> bool:
+    """Whether S can get to zero and be absorbed there. Above beta = 0.99 it is out of reach, and Milstein's step does."""
+    return m["kind"] == "cev" and m["beta"] < 0.99
+
+
+def cut_moment(n: float, z0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """log E[(Z - z0)^n; Z > z0] for a standard normal Z, and its slope in z0: the trapezium rule over log(Z - z0)."""
+    top = (np.sqrt(z0 * z0 + 4 * (n + 1)) - z0) / 2
+    top = np.where(z0 > 0, (n + 1) / (top + z0), top)    # the same number, without the cancellation
+    step = 0.35 / np.sqrt(top * top + n + 1)
+    y = np.exp(np.log(top) + step * np.arange(-120, 41)[:, None])
+    e = (n + 1) * np.log(y) - (y + z0) ** 2 / 2
+    most = e.max(axis=0)
+    p = np.exp(e - most)
+    total = p.sum(axis=0)
+    return most + np.log(total * step) - 0.5 * math.log(2 * math.pi), -(p * (y + z0)).sum(axis=0) / total
+
+
+def cev_moment(nu: float, lam: float) -> float:
+    """log E[S'^2] / S^2 of driftless CEV over a step, with nu = 1/(2(1 - beta)) and lam = 2 nu^2 / w: exact, zero absorbing."""
+    if lam > 40:    # the large-lam series, up to its smallest term
+        over, term = 0.0, 1.0
+        for j in range(1, 400):
+            nxt = term * (j - 1 - nu) * (j - 1 - 2 * nu) / (j * lam)
+            if abs(nxt) < 1e-17 * over or (j > 2 * nu and abs(nxt) > abs(term)):
+                break
+            term = nxt
+            over += term
+        return math.log1p(over)
+    total = term = 1.0
+    for j in range(2000):
+        term *= (1 + 2 * nu + j) / (1 + nu + j) * lam / (j + 1)
+        total += term
+        if term < 1e-17 * total:
+            break
+    return math.lgamma(1 + 2 * nu) - math.lgamma(1 + nu) - nu * math.log(lam) - lam + math.log(total)
+
+
+def small_step(n: float, w: float) -> tuple[float, float]:
+    """(a, b) where nothing is cut off, a sum of the normal's own moments: the quadrature would lose six digits of a - 1 here."""
+    def over(m, e):    # E[(1 + sqrt(e) Z)^m] - 1 and its slope in log e
+        total, slope, term = 0.0, 0.0, 1.0
+        for j in range(1, 400):
+            nxt = term * (m - 2 * j + 2) * (m - 2 * j + 1) / (2 * j) * e
+            if abs(nxt) < 1e-17 * abs(total) or (2 * j > m and abs(nxt) > abs(term)):
+                break
+            term = nxt
+            total += term
+            slope += j * term
+        return total, slope
+    want, e = cev_moment(n / 2, n * n / 2 / w), w / n**2
+    for _ in range(30):
+        (two, dtwo), (one, done) = over(2 * n, e), over(n, e)
+        move = (math.log1p(two) - 2 * math.log1p(one) - want) / (dtwo / (1 + two) - 2 * done / (1 + one))
+        e *= math.exp(-move)
+        if abs(move) < 1e-15:
+            break
+    a = math.sqrt(w / n**2 / e)
+    return a, n * math.log(a) + math.log1p(over(n, e)[0])
+
+
+ZERO_SHARE = 1e-4    # with more of the paths than this at zero, CEV's Greeks are taken by differences
+CEV_NODES, CEV_LO = 160, math.log(1e-4)
+
+
+def cev_nodes(beta: float, logw: np.ndarray) -> np.ndarray:
+    """(a - 1)/w and b/w of the step in sel/stochastic.sel at each log w: the cut-off normal with the step's exact mean and variance."""
+    n, w = 1 / (1 - beta), np.exp(logw)
+    want, scale = np.array([cev_moment(n / 2, n * n / 2 / v) for v in w]), np.sqrt(w) / n
+    lo, hi = -1.5 / scale - 5, np.full(len(w), 40.0)
+    z = np.clip(-1 / scale, lo, hi)
+    for _ in range(60):    # Newton, kept inside the bracket
+        (two, dtwo), (one, done) = cut_moment(2 * n, z), cut_moment(n, z)
+        off = two - 2 * one - want
+        lo, hi = np.where(off < 0, z, lo), np.where(off < 0, hi, z)
+        new = z - off / (dtwo - 2 * done)
+        new = np.where((new > lo) & (new < hi), new, (lo + hi) / 2)
+        if np.all(np.abs(new - z) < 1e-13 * (1 + np.abs(z))):
+            break
+        z = new
+    a, b = -z * scale, cut_moment(n, z)[0] + n * np.log(scale)
+    for i in np.flatnonzero(scale < 0.1):    # zero is ten standard moves away
+        a[i], b[i] = small_step(n, float(w[i]))
+    return np.array([(a - 1) / w, b / w])
+
+
+@functools.lru_cache(maxsize=16)
+def cev_table(beta: float) -> tuple[float, np.ndarray]:
+    """The spacing of the nodes in log w, and for each cell the cubics of a and b through the four nodes around it with their slopes in beta."""
+    top = math.log(2e5 * (0.5 / (1 - beta)) ** 2)
+    h = (top - CEV_LO) / (CEV_NODES - 1)
+    at = CEV_LO + h * np.arange(-1, CEV_NODES + 1)
+    y = cev_nodes(beta, at)
+    e = 5e-3 * min(beta, 1 - beta)
+    slope = (cev_nodes(beta + e, at) - cev_nodes(beta - e, at)) / (2 * e)
+    y0, y1, y2, y3 = (y[:, i:len(at) - 3 + i] for i in range(4))
+    cubic = [y1, y2 - y0 / 3 - y1 / 2 - y3 / 6, (y0 + y2) / 2 - y1, (y3 - y0) / 6 + (y1 - y2) / 2]
+    return h, np.array([*(c[0] for c in cubic), *(c[1] for c in cubic), *((slope[:, 1:-2] + slope[:, 2:-1]) / 2)])
+
+
+def cev_step(m: dict, S: np.ndarray, dt: float, z: np.ndarray, which: str = "") -> tuple:
+    """One step of CEV: S and, for "_d" and "_tan", its first and second derivatives."""
+    p = (S, m["r"], m["q"], m["sigma"], m["beta"], m["S0"], dt)
+    if not reaches_zero(m):
+        return (k.cev_tan if which == "_tan" else k.cev_step)(*p, z)
+    h, cells = cev_table(m["beta"])
+    y = (np.log(k.cev_w(*p)[0]) - CEV_LO) / h
+    i = np.clip(y, 0, cells.shape[1] - 1).astype(int)
+    o = getattr(k, "cev_zero" + which)(*p, z, CEV_LO, CEV_LO + h * i, h, m["beta"], *cells[:, i])
+    gone = y > cells.shape[1]    # so close to zero that the step all but surely ends there
+    return tuple(np.where(gone, 1e-8 * m["S0"] if j == 0 else 0.0, v) for j, v in enumerate(o)) if gone.any() else o
+
+
+def simulate(m: dict, t: np.ndarray, dr: Draws, scheme: str = "", start: float = 0.0, z: np.ndarray | None = None) -> dict:
+    """Paths of S on the grid t: S[i, path]; var[i] is the log variance of step i, J[i] its jump. z: the normals, if drawn already."""
     n, dts, kind = len(t) - 1, np.diff(t), m["kind"]
     two = kind in ("heston", "sabr")
-    z = brownian(dr, t, 2 if two else 1)
+    z = brownian(dr, t, 2 if two else 1) if z is None else z
     r, q = m["r"], m["q"]
     S = np.empty((n + 1, dr.N))
-    S[0] = m["S0"]
+    S[0] = start or m["S0"]
     out = {"t": t, "S": S, "z": z, "J": None}
     if kind == "gbm":
         for i in range(n):
@@ -1079,8 +1235,8 @@ def simulate(m: dict, t: np.ndarray, dr: Draws, scheme: str = "") -> dict:
         out["var"] = m["sigma"] ** 2 * dts[:, None]
     elif kind == "cev":
         for i in range(n):
-            S[i + 1] = k.cev_step(S[i], r, q, m["sigma"], m["beta"], m["S0"], dts[i], z[0, i])[0]
-        out["var"] = m["sigma"] ** 2 * (S[:-1] / m["S0"]) ** (2 * m["beta"] - 2) * dts[:, None]
+            S[i + 1] = cev_step(m, S[i], dts[i], z[0, i])[0]
+        out["var"] = m["sigma"] ** 2 * dts[:, None] if reaches_zero(m) else m["sigma"] ** 2 * (S[:-1] / m["S0"]) ** (2 * m["beta"] - 2) * dts[:, None]
     elif kind == "heston":
         p = (m["kappa"], m["theta"], m["xi"])
         v = np.empty((n + 1, dr.N))
@@ -1139,8 +1295,8 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
         A = S[ids].mean(axis=0) if leg["avg"] == "arith" else np.exp(np.log(S[ids]).mean(axis=0))
         on = D * phi * (phi * (A - leg["K"]) > 0)
         return {"y": on * (A - leg["K"]), "dS": {i: on / M * (1 if leg["avg"] == "arith" else A / S[i]) for i in ids}, "dvar": {}}
-    var, sabr = sim["var"], m["kind"] == "sabr"
-    if sabr:    # the bridges run in SABR's own coordinate, whose exponential stands in for S; no pathwise Greeks come from it
+    var, bent = sim["var"], m["kind"] == "sabr" or reaches_zero(m)
+    if bent:    # the bridges run where the noise does not depend on S, whose exponential stands in for S; no pathwise Greeks come from it
         on_line = lambda s: np.exp(k.sabr_x(s, m["S0"], m["beta"])[0])
         S = on_line(S) if "B" in leg or what.startswith("lookback") else S
     if what.startswith("lookback"):
@@ -1157,7 +1313,7 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
             better = side * e > side * best
             best, where = np.where(better, e, best), np.where(better, i, where)
             parts.append(o)
-        if sabr:
+        if bent:
             best = k.sabr_S(np.log(best), m["S0"], m["beta"])[0]
         if leg.get("K"):
             on = D * phi * (phi * (best - leg["K"]) > 0)
@@ -1171,7 +1327,7 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
             dS[i] = dS.get(i, 0) + w * o[1]
             dS[i + 1] = dS.get(i + 1, 0) + w * o[2]
             dvar[i] = w * o[3]
-        return {"y": y, "dS": None if sabr else dS, "dvar": dvar}
+        return {"y": y, "dS": None if bent else dS, "dvar": dvar}
     on = D * phi * (phi * (ST - leg["K"]) > 0)
     y = on * (ST - leg["K"])
     if "B" not in leg:
@@ -1180,7 +1336,7 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
         raise Refused(f"{leg['name']}: Monte Carlo has no rebates (the closed form and the PDE do)")
     if var is None:
         raise Refused(f"{leg['name']}: barriers are unsupported under {m['kind']}")
-    side, alive, parts, B = 1.0 if leg["barrier"][0] == "u" else -1.0, np.ones(dr.N), [], on_line(leg["B"]) if sabr else leg["B"]
+    side, alive, parts, B = 1.0 if leg["barrier"][0] == "u" else -1.0, np.ones(dr.N), [], on_line(leg["B"]) if bent else leg["B"]
     for i in range(j):
         end = S[i + 1] if sim["J"] is None else S[i + 1] * np.exp(-sim["J"][i])
         o = k.bridge_surv(S[i], end, B, side, np.maximum(np.broadcast_to(var[i], dr.N), 1e-30))
@@ -1194,7 +1350,7 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
         dS[i] = dS.get(i, 0) + rest * o[1]
         dS[i + 1] = dS.get(i + 1, 0) + rest * o[2]
         dvar[i] = rest * o[3]
-    return {"y": y * w, "dS": None if sabr else dS, "dvar": dvar, "alive": alive, "plain": y}
+    return {"y": y * w, "dS": None if bent else dS, "dvar": dvar, "alive": alive, "plain": y}
 
 
 def adjoint(m: dict, leg: dict, sim: dict, val: dict) -> dict:
@@ -1211,7 +1367,7 @@ def adjoint(m: dict, leg: dict, sim: dict, val: dict) -> dict:
             _, dS, dr_, _, ds, dd = k.gbm_step(S[i], r, q, m["sigma"], dt, z[0, i])
             add("sigma", lam * ds)
         elif kind == "cev":
-            _, dS, dr_, _, ds, db, dd = k.cev_step(S[i], r, q, m["sigma"], m["beta"], m["S0"], dt, z[0, i])
+            _, dS, dr_, _, ds, db, dd = cev_step(m, S[i], dt, z[0, i], "_d" if reaches_zero(m) else "")
             add("sigma", lam * ds); add("beta", lam * db)
         elif kind == "heston":
             v = sim["v"][i]
@@ -1310,13 +1466,49 @@ def smoothed(m: dict, leg: dict, sim: dict, mixed: dict | None) -> dict:
     for i in range(j):
         dt = t[i + 1] - t[i]
         if i < j - 1:
-            f, fS, fs, fSS, fSs, fss = k.cev_tan(x[i], *p, dt, sim["z"][0, i])
+            f, fS, fs, fSS, fSs, fss = cev_step(m, x[i], dt, sim["z"][0, i], "_tan")
         else:
             f, fS, fs, fSS, fSs, fss = (k.cev_last_digital if digital else k.cev_last)(x[i], K, dt, *p, phi)
         aa, ab, bb = fSS * a * a + fS * aa, (fSS * b + fSs) * a + fS * ab, fSS * b * b + 2 * fSs * b + fss + fS * bb
         a, b = fS * a, fS * b + fs
     D = math.exp(-r * t[j - 1])
     return {"S0": D * a, "SS": D * aa, "sigma": D * b, "Ss": D * ab, "ss": D * bb}
+
+
+def bumped(m: dict, leg: dict, sim: dict, dr: Draws, near: dict, h: float = 0.05) -> dict:
+    """The Greeks of a CEV leg when paths reach zero, by central differences on the same draws. The derivative of a path dies with
+    it at zero, and what the survivors carry instead sits in a few huge ones, so an average of derivatives does not settle.
+
+    A path from S0 e^x at volatility sigma e^y is e^(y/c) times the one from S0 e^(x - y/c) at sigma, c = 1 - beta. So the paths
+    from S0 e^h and S0 e^-h give both orders in S0 and sigma; r, T and beta take a pair of their own each. near keeps them all."""
+    t, S0, sigma, c = sim["t"], m["S0"], m["sigma"], 1 - m["beta"]
+
+    def paths(name, side):
+        if (name, side) not in near:
+            if name == "S0":
+                near[name, side] = (m, simulate(m, t, dr, start=S0 * math.exp(side * h), z=sim["z"]))
+            else:
+                size = {"r": 0.01, "beta": 0.1 * min(m["beta"], c), "T": 0.05}[name]
+                there = m if name == "T" else {**m, name: m[name] + side * size}
+                near[name, side] = (there, simulate(there, t * (1 + side * size) if name == "T" else t, dr, z=sim["z"]))
+        return near[name, side]
+
+    def at(s, grow):
+        got = sim if s == 0 else paths("S0", s)[1]
+        return value(m, leg, {**got, "S": got["S"] * math.exp(grow * h)}, dr)["y"]
+    mid, up, dn, wide, slim, out, back = at(0, 0), at(1, 0), at(-1, 0), at(-1, 1), at(1, -1), at(0, 1), at(0, -1)
+
+    def slopes(hi, lo, x, e):    # both derivatives at x, from its values at x e^e, x and x e^-e
+        a, b = x * math.expm1(e), -x * math.expm1(-e)
+        return (b * b * (hi - mid) + a * a * (mid - lo)) / (a * b * (a + b)), 2 * (b * (hi - mid) - a * (mid - lo)) / (a * b * (a + b))
+    got = {**dict(zip(("S0", "SS"), slopes(up, dn, S0, h))), **dict(zip(("sigma", "ss"), slopes(wide, slim, sigma, c * h))),
+           "Ss": (out + back - up - dn - wide - slim + 2 * mid) / (2 * h * c * h) / (S0 * sigma)}
+    for name in ("r", "T", "beta"):
+        (a, hi), (b, lo) = paths(name, 1), paths(name, -1)
+        T = (leg["T"] * hi["t"][-1] / t[-1], leg["T"] * lo["t"][-1] / t[-1])
+        width = T[0] - T[1] if name == "T" else a[name] - b[name]
+        got[name] = (value(a, {**leg, "T": T[0]}, hi, dr)["y"] - value(b, {**leg, "T": T[1]}, lo, dr)["y"]) / width
+    return got
 
 
 def monte_carlo(deck: dict) -> dict:
@@ -1337,7 +1529,7 @@ def monte_carlo(deck: dict) -> dict:
         ends = {index(t, g["T"]) for g in straight if ends_only(g)}
         mixed = given_variance(m, t, sim["z"][0], sorted(ends)) if m["kind"] == "heston" and ends else None
         jT = len(t) - 1
-        z = sim["S"][jT] * math.exp(-(r - q) * t[jT]) / S0 - 1
+        z, near = sim["S"][jT] * math.exp(-(r - q) * t[jT]) / S0 - 1, {}
         out["martingale"] = estimate(z, [])
     for g in legs:
         if g["ex"] != "european":
@@ -1357,7 +1549,10 @@ def monte_carlo(deck: dict) -> dict:
         ctl += extra_controls(m, g, sim, dr, ST)
         pv, se = estimate(val["y"], ctl)
         res = {"PV": pv, "se": se}
-        if m["kind"] in ("gbm", "cev", "heston", "merton", "kou") and val["dS"] is not None and (m["kind"] == "gbm" or not val["dvar"]):
+        zero = reaches_zero(m) and float(np.mean(sim["S"][index(t, g["T"])] < 1e-6 * S0)) > ZERO_SHARE
+        if zero and ("B" not in g and not g["kind"].startswith("lookback")):
+            adj = bumped(m, g, sim, dr, near)
+        elif m["kind"] in ("gbm", "cev", "heston", "merton", "kou") and val["dS"] is not None and (m["kind"] == "gbm" or not val["dvar"]):
             pw = val if smooth is sim else value(m, g, smooth, dr)
             adj = adjoint(m, g, smooth, pw)
             if m["kind"] == "gbm" and not g["kind"].startswith("lookback"):
@@ -1366,7 +1561,7 @@ def monte_carlo(deck: dict) -> dict:
             adj = second_order(m, g, sim, val)
         else:
             adj = {}
-        if m["kind"] in ("cev", "heston") and ends_only(g):
+        if m["kind"] in ("cev", "heston") and ends_only(g) and not zero:
             adj = {**adj, **smoothed(m, g, sim, mixed)}    # and better than the pathwise first order, which steps the variance more crudely
         for n, name in (("S0", "Delta"), ("SS", "Gamma"), ("sigma", "Vega"), ("r", "Rho"), ("T", "Theta"), ("Ss", "Vanna"), ("ss", "Volga"),
                         ("v0", "d_v0"), ("kappa", "d_kappa"), ("theta", "d_theta"), ("xi", "d_xi"), ("rho", "d_rho"), ("beta", "d_beta")):

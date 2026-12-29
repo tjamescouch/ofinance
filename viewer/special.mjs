@@ -1,4 +1,4 @@
-// erf, erfc and the inverse normal distribution in float64, which JavaScript lacks.
+// erf, erfc, the inverse normal distribution and log Gamma in float64, which JavaScript lacks.
 import {ERFC} from './tables.mjs';
 
 export function erfc(x) {
@@ -35,4 +35,11 @@ export function ninv(p) {
   }
   const e = (ncdf(x) - p) * Math.sqrt(2 * Math.PI) * Math.exp(x * x / 2);
   return x - e / (1 + x * e / 2);
+}
+
+// log Gamma for x > 0: Stirling's series, after stepping up to where it is exact to rounding.
+export function lgamma(x) {
+  let f = 1; while (x < 12) f *= x++;
+  const y = 1 / (x * x);
+  return (x - 0.5) * Math.log(x) - x + 0.5 * Math.log(2 * Math.PI) - Math.log(f) + (1 / 12 - y * (1 / 360 - y * (1 / 1260 - y * (1 / 1680 - y * (1 / 1188 - y * 691 / 360360))))) / x;
 }

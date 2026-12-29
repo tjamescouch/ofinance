@@ -135,6 +135,8 @@ function draw() {
 }
 const edges = (w, h) => ({x: 58, y: 28, w: w - 58 - 18, h: h - 28 - 28}), lit = () => hover?.leg ?? leg;
 
+const atZero = d => d.zero > 5e-5 ? `${(100 * d.zero).toFixed(d.zero < 0.01 ? 2 : 1)}% of paths at zero` : '';
+
 function drawPaths(d) {
   const lean = R.tilt, shown = lean ?? d;    // the lines stay as drawn: only their weight changed
   const {c, w, h} = fit(scope), side = Math.min(260, w * 0.27), e = edges(w, h), box = {...e, w: e.w - side - 14}, right = {...e, x: box.x + box.w + 14, w: side}, Y = divisions(d.lo, d.hi, 8), T = d.t.at(-1), X = {lo: 0, hi: T, step: T / 10, n: 10};
@@ -142,12 +144,12 @@ function drawPaths(d) {
   c.save(); c.beginPath(); c.rect(box.x, box.y, box.w, box.h); c.clip(); c.imageSmoothingEnabled = true;
   for (let i = 0; i < d.t.length - 1; i++) { const k = c.getTransform().a, a = Math.round(f.px(d.t[i]) * k) / k, b = Math.round(f.px(d.t[i + 1]) * k) / k; c.drawImage(shown.image, i + 0.5, 0, 1, d.rows, a, f.py(d.hi), b - a, f.py(d.lo) - f.py(d.hi)); }
   c.restore(); const tx = d.t.map(f.px); d.lines.forEach(l => line(c, box, tx, Array.from(l, f.py), {width: 0.7, alpha: 0.32}));
-  const g = frame(c, right, {lo: 0, hi: 4, step: 1, n: 4}, Y, {labels: false}), top = Math.max(...d.density, ...shown.density, ...(d.fp?.p ?? [])) * 1.08, bar = right.h * (d.hi - d.lo) / (Y.hi - Y.lo) / d.rows;
+  const g = frame(c, right, {lo: 0, hi: 4, step: 1, n: 4}, Y, {labels: false}), top = Math.max(...d.density, ...shown.density, ...(d.zero ? [] : d.fp?.p ?? [])) * 1.08, bar = right.h * (d.hi - d.lo) / (Y.hi - Y.lo) / d.rows;
   c.fillStyle = '#4c4c51'; shown.density.forEach((p, i) => c.fillRect(right.x, g.py(d.lo + (i + 1) * (d.hi - d.lo) / d.rows), p / top * right.w, bar + 0.4));
   if (lean) line(c, right, Array.from(d.density, p => right.x + p / top * right.w), Array.from(d.density, (_, i) => g.py(d.lo + (i + 0.5) * (d.hi - d.lo) / d.rows)), {width: 1.2, dash: [3, 3], color: INK.mid});
-  else if (d.fp) line(c, right, d.fp.p.map(p => right.x + p / top * right.w), d.fp.x.map(g.py), {width: 2});
+  else if (d.fp) line(c, right, d.fp.p.map(p => right.x + Math.min(1, p / top) * right.w), d.fp.x.map(g.py), {width: 2});
   c.fillStyle = INK.mid; c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillText(`density at t = ${fmt(T)}`, right.x, right.y - 5);
-  c.textBaseline = 'top'; c.textAlign = 'right'; c.fillStyle = INK.low; c.fillText(lean ? 'dashes: as drawn' : d.fp ? `line: Fokker–Planck · KS ${fmt(d.fp.ks, 2)}` : 'fill: paths', right.x + right.w, right.y + right.h + 5);
+  c.textBaseline = 'top'; c.textAlign = 'right'; c.fillStyle = INK.low; c.fillText(lean ? 'dashes: as drawn' : d.fp ? `line: Fokker–Planck · KS ${fmt(d.fp.ks, 2)}` : 'fill: paths', right.x + right.w, right.y + right.h + 5); if (!lean) c.fillText(atZero(d), right.x + right.w - 6, right.y + 6);    // at zero the density can have no bound: the line stops at the frame
   for (const [i, l] of R.deck.legs.entries()) {
     if (d.unit !== 'S') break; const b = R.price.legs[l.name]?.pde?.boundary, on = lit() === l.name;
     if (b) { line(c, box, b.map(p => f.px(p[0])), b.map(p => f.py(p[1])), {width: 2.4, dash: [8, 4]}); const p = b[Math.floor(b.length * 0.35)]; tag(c, `S*(t) ${l.name}`, f.px(p[0]), f.py(p[1]) + 14, {color: INK.hi}); }
@@ -156,7 +158,7 @@ function drawPaths(d) {
   }
   map = {...f, kind: 'paths'};
   if (hover?.x !== undefined && hover.x >= 0 && hover.x <= T) { line(c, box, [f.px(hover.x), f.px(hover.x)], [box.y, box.y + box.h], {width: 1, color: INK.mid, dash: [2, 3]}); line(c, box, [box.x, box.x + box.w], [f.py(hover.y), f.py(hover.y)], {width: 1, color: INK.mid, dash: [2, 3]}); }
-  scope.setAttribute('aria-label', `${d.paths} simulated paths to ${T} years, drawn by ${d.by}. ${lean ? `${tilted(lean)}.` : d.fp ? `Kolmogorov-Smirnov distance to the Fokker-Planck density ${fmt(d.fp.ks, 2)}.` : ''}`);
+  scope.setAttribute('aria-label', `${d.paths} simulated paths to ${T} years, drawn by ${d.by}. ${lean ? `${tilted(lean)}.` : d.fp ? `Kolmogorov-Smirnov distance to the Fokker-Planck density ${fmt(d.fp.ks, 2)}.${atZero(d) && ` ${atZero(d)}, where they stay.`}` : ''}`);
   if (!R.pending) $('status').textContent = lean ? tilted(lean) : `${d.by} · ${d.paths.toLocaleString('en')} paths × ${d.t.length - 1} steps in ${Math.round(d.ms)} ms`;
 }
 

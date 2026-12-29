@@ -21,6 +21,7 @@ POINT = {"S": 104.0, "S0": 100.0, "S1": 97.0, "S2": 92.0, "St": 108.0, "Sref": 9
 # The letters that mean something else in one kernel.
 LOCAL = {"svi": {"a": 0.02, "b": 0.1, "rho": -0.4}, "bond_option": {"K": 0.9, "sigma": 0.012, "kappa": 0.4}, "vasicek_zcb": {"sigma": 0.012, "theta": 0.045}, "cir_zcb": {"sigma": 0.08, "theta": 0.045},
          "sabr_w": {"beta": 0.6}, "sabr_step": {"a": 0.2}, "sabr_tv": {"a": 0.2}, "geo_asian": {}, "look_fixed": {"K": 107.0}, "ou_step": {"sigma": 0.012}, "hw_shift": {"sigma": 0.012}}
+LOCAL |= dict.fromkeys(("cev_zero", "cev_zero_d", "cev_zero_tan"), {"lo": -9.2, "l": -5.8, "h": 0.13, "beta0": 0.58, "a0": -0.2, "a1": 1e-3, "a2": 4e-4, "a3": 2e-4, "b0": -0.13, "b1": -2e-3, "b2": 3e-4, "b3": 1e-4, "da": 0.3, "db": -0.2})
 
 
 def rows():
@@ -77,10 +78,12 @@ def test_black_scholes_solves_the_feynman_kac_equation(phi):
 def test_special_functions_against_scipy():
     x = np.r_[np.linspace(-8, 8, 401), 1e-9, 12.0, 25.0]
     p = np.r_[10.0 ** -np.arange(1, 15), np.linspace(0.001, 0.999, 201)]
-    got = js.run({"erf": {"do": "special", "name": "erf", "args": list(x)}, "erfc": {"do": "special", "name": "erfc", "args": list(x)}, "ninv": {"do": "special", "name": "ninv", "args": list(p)}})
+    g = np.r_[np.linspace(0.05, 40, 200), 300.0, 5e3]
+    got = js.run({"erf": {"do": "special", "name": "erf", "args": list(x)}, "erfc": {"do": "special", "name": "erfc", "args": list(x)}, "ninv": {"do": "special", "name": "ninv", "args": list(p)}, "lgamma": {"do": "special", "name": "lgamma", "args": list(g)}})
     assert np.allclose(got["erf"], special.erf(x), rtol=1e-14, atol=1e-16)
     assert np.allclose(got["erfc"], special.erfc(x), rtol=2e-13, atol=1e-300)
     assert np.allclose(got["ninv"], special.ndtri(p), rtol=1e-12, atol=1e-13)
+    assert np.allclose(got["lgamma"], special.gammaln(g), rtol=1e-13, atol=1e-13)
 
 
 def test_the_committed_kernels_are_what_the_sel_file_makes(tmp_path):

@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 import pytest
-from scipy import stats
+from scipy import special, stats
 
 import js
 import ofinance as f
@@ -379,3 +379,74 @@ def test_value_at_risk_of_a_short_put():
     ST = 100 * math.exp((0.03 - 0.02) + 0.2 * stats.norm.ppf(0.01))
     assert r["mc"]["VaR99"] == pytest.approx(math.exp(-0.05) * (100 - ST) - r["legs"]["A"]["closed"]["PV"], rel=5e-3)
     assert r["mc"]["CVaR99"] > r["mc"]["VaR99"]
+
+
+# beta, sigma, T: from hardly any path at zero to more than half of them.
+AT_ZERO = [(0.05, 0.4, 2), (0.1, 0.8, 2), (0.3, 0.25, 1), (0.3, 0.8, 2), (0.5, 0.8, 5), (0.7, 0.8, 5)]
+
+
+def cev_law(m, T):
+    """CEV with zero absorbing: P(S_T = 0), and the prices of a leg from the noncentral chi-square distribution."""
+    nu, e = 0.5 / (1 - m["beta"]), 2 * (m["r"] - m["q"]) * (m["beta"] - 1)
+    lam, F = 2 * nu * nu / (m["sigma"] ** 2 * (math.expm1(e * T) / e if e else T)), m["S0"] * math.exp((m["r"] - m["q"]) * T)
+
+    def price(kind, K):
+        y = lam * (K / F) ** (1 / nu)
+        above, share = stats.ncx2.cdf(2 * lam, 2 * nu, 2 * y), stats.ncx2.sf(2 * y, 2 * nu + 2, 2 * lam)
+        return math.exp(-m["r"] * T) * {"call": F * share - K * above, "put": K * (1 - above) - F * (1 - share), "digital-put": 1 - above}[kind]
+    return special.gammaincc(nu, lam), price
+
+
+@pytest.mark.parametrize("beta, sigma, T", AT_ZERO)
+def test_cev_is_right_when_paths_reach_zero(beta, sigma, T):
+    text = f".model cev S0=100 r=0.05 q=0.02 sigma={sigma} beta={beta}\nC 1 call K=100 T={T}\nL 1 put K=60 T={T}\nH 1 call K=140 T={T}\nD 1 digital-put K=60 T={T}\n"
+    deck = f.parse(text)
+    m, (gone, price) = deck["model"], cev_law(deck["model"], T)
+    out, theirs = f.price(deck), js.run({"x": {"do": "price", "deck": text}, "fp": {"do": "forward", "deck": text, "T": T}})
+    drift, se = f.monte_carlo(deck)["martingale"]
+    assert abs(drift) < 4 * se
+    ends = f.simulate(m, np.linspace(0, T, 65), f.Draws(65536, 1))["S"][-1]
+    assert np.mean(ends < 1e-6 * 100) == pytest.approx(gone, abs=5e-3)
+    fp = f.fokker_planck(m, T)
+    assert fp["zero"] == pytest.approx(gone, abs=3e-3) and fp["mass_error"] < 1e-6 and fp["lowest"] >= -1e-12
+    assert theirs["fp"]["zero"] == pytest.approx(fp["zero"], abs=1e-9)
+    for g in deck["legs"]:
+        want, r, size = price(g["kind"], g["K"]), out["legs"][g["name"]], 1 if g["kind"].startswith("digital") else 100
+        assert abs(r["pde"]["PV"] - want) < 5e-4 * size, g["name"]
+        assert abs(r["mc"]["PV"] - want) < 3 * r["mc"]["se"] + 1.5e-3 * size, g["name"]
+        for name, v in r["mc"].items():
+            assert theirs["x"]["legs"][g["name"]]["mc"][name] == pytest.approx(v, rel=1e-7, abs=1e-9), (g["name"], name)
+
+
+@pytest.mark.parametrize("beta, sigma, T", AT_ZERO)
+def test_cev_greeks_when_paths_reach_zero(beta, sigma, T):
+    text = f".model cev S0=100 r=0.05 q=0.02 sigma={sigma} beta={beta}\nC 1 call K=100 T={T}\nP 1 put K=80 T={T}\n"
+    deck = f.parse(text)
+    m, got = deck["model"], f.monte_carlo(deck)["legs"]
+    for g in deck["legs"]:
+        # S0 moves with the noise of dS held still, so sigma, which is quoted at S0, moves with it.
+        V = lambda x, y: cev_law({**m, "S0": x, "sigma": y * (x / 100) ** (beta - 1)}, T)[1](g["kind"], g["K"])
+        a, b = 0.5, 0.005 * sigma
+        want = {"Delta": (V(100 + a, sigma) - V(100 - a, sigma)) / (2 * a), "Gamma": (V(100 + a, sigma) - 2 * V(100, sigma) + V(100 - a, sigma)) / a**2, "Vega": (V(100, sigma + b) - V(100, sigma - b)) / (2 * b)}
+        for name, v in want.items():
+            r = got[g["name"]]
+            assert abs(r[name] - v) < 4 * r[name + "_se"] + 0.01 * abs(v) + {"Delta": 2e-3, "Gamma": 2e-5, "Vega": 0.1}[name], (g["name"], name, r[name], v)
+
+
+def test_quantlib_agrees_about_cev_at_zero():
+    ql = pytest.importorskip("QuantLib")
+    import oracle
+    for beta, sigma, T in [(0.1, 0.4, 1), (0.3, 0.6, 1), (0.5, 0.8, 2)]:    # r = q: QuantLib's formula has no drift
+        text = f".model cev S0=100 r=0.03 q=0.03 sigma={sigma} beta={beta}\nC 1 call K=100 T={T}\nP 1 put K=70 T={T}\n"
+        engine = ql.AnalyticCEVEngine(100, sigma * 100 ** (1 - beta), beta, oracle.curve(0.03))
+        for g, r in zip(f.parse(text)["legs"], book(text)["legs"].values()):
+            want = oracle.priced(ql.VanillaOption(ql.PlainVanillaPayoff(oracle.SIDE[g["kind"]], g["K"]), oracle.european(365 * T)), engine)["PV"]
+            assert abs(r["pde"]["PV"] - want) < 0.05 and abs(r["mc"]["PV"] - want) < 3 * r["mc"]["se"] + 0.15, (beta, g["name"])
+
+
+@pytest.mark.parametrize("beta, sigma, T", AT_ZERO[:4])
+def test_cev_barriers_and_early_exercise_when_paths_reach_zero(beta, sigma, T):
+    text = f".model cev S0=100 r=0.05 q=0.02 sigma={sigma} beta={beta}\n" + f"I 1 put K=100 B=60 barrier=down-in T={T}\nO 1 put K=100 B=130 barrier=up-out T={T}\nA 1 put K=100 T={T} ex=bermudan dates=50\n"
+    for name, r in book(text)["legs"].items():
+        low = 5e-3 * r["pde"]["PV"] if name == "A" else 0    # the exercise rule is a slightly low estimate
+        assert -low - 3 * r["mc"]["se"] - 0.1 < r["mc"]["PV"] - r["pde"]["PV"] < 3 * r["mc"]["se"] + 0.1, (name, r)

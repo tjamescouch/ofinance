@@ -10,6 +10,7 @@ pytestmark = pytest.mark.skipif(not chrome.find(), reason="needs Chrome")
 
 GBM = ".model gbm S0=100 r=0.04 q=0.01 sigma=0.25\nA 1 call K=100 T=1\n"
 GPU = {"gbm": GBM, "cev": ".model cev S0=100 r=0.03 q=0.01 sigma=0.2 beta=0.5\nA 1 call K=100 T=1\n",
+       "cev_at_zero": ".model cev S0=100 r=0.05 q=0.02 sigma=0.6 beta=0.2\nA 1 call K=100 T=2\n",    # 17% of the paths end at zero
        "heston": ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 call K=100 T=1\n",
        "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 muJ=-0.1 sigmaJ=0.15\nA 1 call K=100 T=1\n",
        "kou": ".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5\nA 1 call K=100 T=1\n",
@@ -85,7 +86,7 @@ def test_a_share_link_opens_the_same_deck(page):
 
 
 def test_webgpu_paths_are_float64s():
-    out = chrome.run({k: {"deck": t, "density": k in ("gbm", "cev", "heston", "vasicek", "cir")} for k, t in GPU.items()})
+    out = chrome.run({k: {"deck": t, "density": k in ("gbm", "cev", "cev_at_zero", "heston", "vasicek", "cir")} for k, t in GPU.items()})
     if not out["adapter"]:
         assert not os.environ.get("OFINANCE_REQUIRE_GPU"), "no WebGPU adapter"
         pytest.skip("no WebGPU adapter")
