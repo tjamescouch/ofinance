@@ -39,7 +39,7 @@ def test_against_quantlib(family, part):
                     if family == "american":    # it exercises on 50 dates only, by a fitted rule that can lose value but never add any
                         d = f.parse(text.replace("ex=american", "ex=bermudan dates=50"))
                         pv = f.pde(d["model"], next(g for g in d["legs"] if g["name"] == leg), d["pde"])["PV"]
-                        assert -3 * se - 5e-3 * max(pv, 1) < got["mc"]["PV"] - pv < 3 * se + 1e-4 * max(pv, 1), where
+                        assert -3 * se - 1e-3 * max(pv, 1) < got["mc"]["PV"] - pv < 3 * se + 1e-4 * max(pv, 1), where
                         continue
                     assert abs(got["mc"]["PV"] - pv) < max(3 * se, 5e-4 * scale), where
                     beyond.append(abs(got["mc"]["PV"] - pv) > 3 * se + 1e-9)

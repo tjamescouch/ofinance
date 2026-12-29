@@ -208,6 +208,19 @@ def test_paths_reweighted_to_two_given_marginals():
         assert math.exp(-0.05 * t) * float(w @ np.maximum(s - 105, 0)) == pytest.approx(want, rel=0.02)
 
 
+@pytest.mark.parametrize("card, K", [(".model gbm S0=100 r=0.05 q=0.02 sigma=0.2", 90), (".model cev S0=100 r=0.05 q=0 sigma=0.25 beta=0.5", 90),
+                                     (".model heston S0=100 r=0.05 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7", 100)])
+def test_the_fitted_exercise_rule_is_nearly_the_best_one_and_never_better(card, K):
+    deck = f.parse(f"{card}\nA 1 put K={K} T=1 ex=bermudan dates=50")
+    m, g = deck["model"], deck["legs"][0]
+    best = (f.pde2d(m, g, nt=200) if m["kind"] == "heston" else f.pde1d(m, g))["PV"]
+    got = np.array([f.lsm(m, g, 64, 65536, seed)["PV"] for seed in range(1, 7)])
+    se = got.std(ddof=1) / math.sqrt(len(got))
+    assert -1e-3 * best < got.mean() - best < 3 * se + 1e-4 * best
+    ours = js.run({"x": {"do": "price", "deck": f"{card}\nA 1 put K={K} T=1 ex=bermudan dates=50\n.mc paths=65536 steps=64 seed=1"}})["x"]["legs"]["A"]["mc"]["PV"]
+    assert ours == pytest.approx(got[0], rel=2e-4)    # the regressions are solved by different routines
+
+
 @pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton"])
 def test_a_reweighted_book_is_black_scholes_where_only_the_end_matters(model):
     text = MODELS[model] + "C 1 call K=105 T=1\nP 1 put K=95 T=0.5\nG 1 asian-call K=100 T=1 obs=4\n"
