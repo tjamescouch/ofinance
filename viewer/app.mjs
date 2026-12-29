@@ -25,7 +25,7 @@ quick.onmessage = ({data}) => {
 };
 let current = 0;
 export function run() {
-  clearTimeout(timer); timer = 0; current = ++job; R.pending = true; working(true); $('status').textContent = 'computing';
+  clearTimeout(timer); timer = 0; current = ++job; R.pending = true; leaning = next = false; working(true); $('status').textContent = 'computing';
   document.body.classList.add('stale');    // what is on screen belongs to the deck before this one
   full.postMessage({id: current, text: deckBox.value, view, leg});
 }
@@ -35,6 +35,7 @@ full.onmessage = ({data: {id, part, ...d}}) => {
   if (part === 'refused' || part === 'error') { working(false); R = {refused: d.message}; notice(d.message, true); $('status').textContent = part === 'error' ? 'failed' : 'refused'; if (part === 'error') console.error(d.stack); render(); say(d.message); return; }
   if (part === 'price') { R = {deck: d.deck, price: d.price, pending: true}; if (leg && !d.deck.legs.some(g => g.name === leg)) leg = null; notice(); }
   else if (part === 'mc') { R.mc = d.mc; for (const [n, r] of Object.entries(d.mc.legs)) { const p = R.price.legs[n]; p.mc = r; p.best ??= r.refused ? null : r; if (!p.closed && !p.pde && !r.refused) p.tele = telemetry(R.deck.model, R.deck.legs.find(g => g.name === n), r); } }
+  else if (part === 'tilt') { leaning = false; R.tilt = d.tilt === null || !$('tilt-on').checked ? null : d; if (R.tilt) d.image = phosphor(d.columns, 160); if (next) { next = false; lean(); } else if (R.tilt && view === 'paths') say(tilted(d)); }
   else if (part === 'cloud') { R.cloud = d; if (!d.refused) d.image = phosphor(d.columns, d.rows); notice(); }
   else if (part === 'done') { working(false); R.pending = false; R.ms = d.ms; summary(); }
   else R[part] = d;
@@ -79,6 +80,15 @@ $('chips').addEventListener('focusout', () => { hover = null; card(); });
 $('chips').addEventListener('pointerover', e => { const b = e.target.closest('[data-leg]'); if (b) { hover = {leg: b.dataset.leg}; draw(); card(); } });
 $('chips').addEventListener('pointerleave', () => { hover = null; draw(); card(); });
 $('greeks').onclick = e => { const t = e.target.dataset?.trace; if (t) { trace[view] = t; render(); } };
+// Reweighting: the worker keeps the last paths, so moving the slider only weighs them again.
+let leaning = false, next = false;
+function lean() {
+  const on = $('tilt-on').checked; $('tilt-to').disabled = !on; if (!on) R.tilt = null;
+  if (leaning && on) { next = true; return; }
+  leaning = on && !!R.cloud && !R.cloud.refused; next = false; full.postMessage({tilt: on ? $('tilt-to').value / 100 : null}); render();
+}
+$('tilt-on').onchange = $('tilt-to').oninput = lean;
+const tilted = d => `Reweighted to a volatility of ${(100 * d.vol).toFixed(1)}%: worth ${Math.round(d.effective).toLocaleString('en')} of ${d.paths.toLocaleString('en')} equal paths, forward off by ${fmt(100 * d.drift, 2)}%`;
 function pick(name) { leg = name; render(); if (name) say(describe(name)); if (view === 'pde') run(); }
 function describe(name) { const g = R.deck?.legs.find(x => x.name === name), b = R.price?.legs[name]?.best; return g ? `${name}: ${g.qty} ${g.kind}${g.K ? `, strike ${g.K}` : ''}${g.B ? `, ${g.barrier} barrier ${g.B}` : ''}, expiry ${g.T} years. Value ${fmt(b?.PV)}, delta ${fmt(b?.Delta)}.` : ''; }
 
@@ -91,6 +101,8 @@ function render() {
   if (chips.dataset.names !== names) { chips.dataset.names = names; chips.innerHTML = legs.map((g, i) => `<button data-leg="${esc(g.name)}">${swatch(i)}${esc(g.name)} ${g.qty > 0 ? '+' : ''}${g.qty} ${esc(g.kind)}</button>`).join(''); }
   for (const b of chips.children) { b.setAttribute('aria-pressed', b.dataset.leg === leg); b.setAttribute('aria-label', describe(b.dataset.leg)); }
   const tr = TRACES[view] ?? []; $('greeks').innerHTML = tr.map(t => `<button data-trace="${t}" aria-pressed="${t === trace[view]}">${t}</button>`).join('');
+  const vol = R.cloud?.vol, to = $('tilt-to'); $('tilt').hidden = view !== 'paths' || !(vol > 0);
+  if (vol > 0) { const v = `${(vol * to.value).toFixed(1)}%`; $('tilt-is').textContent = v; to.setAttribute('aria-valuetext', `${v}, which is ${to.value}% of the model's`); }
   table(); draw(); pins(); card();
 }
 
@@ -100,6 +112,8 @@ function table() {
   const row = g => { const p = R.price.legs[g.name] ?? {}, b = p.best ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${p.stale && !p.closed ? fmt(b.PV, 6) : fmt(p.closed?.PV, 6)}</td><td>${fmt(p.pde?.PV, 6)}</td><td class="${p.stale ? 'stale' : ''}">${ci(p.mc)}</td><td>${p.tele?.IV ? (100 * p.tele.IV).toFixed(2) : '—'}</td>${GREEKS.map(n => `<td>${fmt(b[n] ?? (n === 'Delta' && b.Delta1 !== undefined ? b.Delta1 : NaN))}</td>`).join('')}</tr>`; };
   if (view === 'calibration' && R.calibration?.data) {
     const c = R.calibration.data; $('table').innerHTML = `<table><caption>Calibration to quotes</caption><thead><tr><th scope="col">Expiry</th><th scope="col">Strike</th><th scope="col">Quoted IV %</th><th scope="col">Model IV %</th><th scope="col">Error, bps</th></tr></thead><tbody>${c.rows.map(r => `<tr><th scope="row">${r[0]}</th><td>${r[1]}</td><td>${(100 * r[2]).toFixed(3)}</td><td>${(100 * r[3]).toFixed(3)}</td><td>${(1e4 * (r[3] - r[2]) + 0).toFixed(2).replace(/^-(0\.0+)$/, '$1')}</td></tr>`).join('')}</tbody></table>`;
+  } else if (view === 'paths' && R.tilt) {
+    $('table').innerHTML = `<table><caption>Legs on the reweighted paths</caption><thead><tr><th scope="col">Leg</th><th scope="col">Qty</th><th scope="col">Paths as drawn</th><th scope="col">Reweighted</th><th scope="col">Change</th><th scope="col" title="Black–Scholes at the same volatility. A leg that depends only on S at expiry should match it; the rest shows what the model's own paths add.">Black–Scholes</th></tr></thead><tbody>${R.deck.legs.map(g => { const l = R.tilt.legs[g.name] ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${fmt(l.before, 6)}</td><td>${fmt(l.PV, 6)}</td><td>${fmt(l.PV - l.before)}</td><td>${fmt(l.lognormal ?? NaN, 6)}</td></tr>`; }).join('')}</tbody></table>`;
   } else if (view === 'hedge' && R.hedge?.data) $('table').innerHTML = `<table><caption>Replication error</caption><thead><tr><th scope="col">Rebalances</th><th scope="col">Mean P&amp;L</th><th scope="col">Standard deviation</th><th scope="col">sd × √N</th></tr></thead><tbody>${R.hedge.data.runs.map(r => `<tr><th scope="row">${r.n}</th><td>${fmt(r.mean)}</td><td>${fmt(r.sd)}</td><td>${fmt(r.sd * Math.sqrt(r.n))}</td></tr>`).join('')}</tbody></table>`;
   else if (R.deck.legs.length) $('table').innerHTML = `<table><caption>Prices and Greeks by leg</caption><thead><tr><th scope="col">Leg</th><th scope="col">Qty</th><th scope="col">Closed / Fourier</th><th scope="col">PDE</th><th scope="col">Monte Carlo</th><th scope="col">IV %</th>${GREEKS.map(g => `<th scope="col">${g}</th>`).join('')}</tr></thead><tbody>${R.deck.legs.map(row).join('')}<tr class="total"><th scope="row">Book</th><td></td><td colspan="2" title="Each leg by its closed form, else its PDE, else Monte Carlo">${fmt(total('PV'), 6)}</td><td></td><td></td>${GREEKS.map(n => `<td>${fmt(total(n))}</td>`).join('')}</tr></tbody></table>`;
   else $('table').innerHTML = '';
@@ -122,16 +136,18 @@ function draw() {
 const edges = (w, h) => ({x: 58, y: 28, w: w - 58 - 18, h: h - 28 - 28}), lit = () => hover?.leg ?? leg;
 
 function drawPaths(d) {
+  const lean = R.tilt, shown = lean ?? d;    // the lines stay as drawn: only their weight changed
   const {c, w, h} = fit(scope), side = Math.min(260, w * 0.27), e = edges(w, h), box = {...e, w: e.w - side - 14}, right = {...e, x: box.x + box.w + 14, w: side}, Y = divisions(d.lo, d.hi, 8), T = d.t.at(-1), X = {lo: 0, hi: T, step: T / 10, n: 10};
   const f = frame(c, box, X, Y, {xName: 't, years', yName: `${d.paths.toLocaleString('en')} paths of ${d.unit}`});
   c.save(); c.beginPath(); c.rect(box.x, box.y, box.w, box.h); c.clip(); c.imageSmoothingEnabled = true;
-  for (let i = 0; i < d.t.length - 1; i++) { const k = c.getTransform().a, a = Math.round(f.px(d.t[i]) * k) / k, b = Math.round(f.px(d.t[i + 1]) * k) / k; c.drawImage(d.image, i + 0.5, 0, 1, d.rows, a, f.py(d.hi), b - a, f.py(d.lo) - f.py(d.hi)); }
+  for (let i = 0; i < d.t.length - 1; i++) { const k = c.getTransform().a, a = Math.round(f.px(d.t[i]) * k) / k, b = Math.round(f.px(d.t[i + 1]) * k) / k; c.drawImage(shown.image, i + 0.5, 0, 1, d.rows, a, f.py(d.hi), b - a, f.py(d.lo) - f.py(d.hi)); }
   c.restore(); const tx = d.t.map(f.px); d.lines.forEach(l => line(c, box, tx, Array.from(l, f.py), {width: 0.7, alpha: 0.32}));
-  const g = frame(c, right, {lo: 0, hi: 4, step: 1, n: 4}, Y, {labels: false}), top = Math.max(...d.density, ...(d.fp?.p ?? [])) * 1.08, bar = right.h * (d.hi - d.lo) / (Y.hi - Y.lo) / d.rows;
-  c.fillStyle = '#4c4c51'; d.density.forEach((p, i) => c.fillRect(right.x, g.py(d.lo + (i + 1) * (d.hi - d.lo) / d.rows), p / top * right.w, bar + 0.4));
-  if (d.fp) line(c, right, d.fp.p.map(p => right.x + p / top * right.w), d.fp.x.map(g.py), {width: 2});
+  const g = frame(c, right, {lo: 0, hi: 4, step: 1, n: 4}, Y, {labels: false}), top = Math.max(...d.density, ...shown.density, ...(d.fp?.p ?? [])) * 1.08, bar = right.h * (d.hi - d.lo) / (Y.hi - Y.lo) / d.rows;
+  c.fillStyle = '#4c4c51'; shown.density.forEach((p, i) => c.fillRect(right.x, g.py(d.lo + (i + 1) * (d.hi - d.lo) / d.rows), p / top * right.w, bar + 0.4));
+  if (lean) line(c, right, Array.from(d.density, p => right.x + p / top * right.w), Array.from(d.density, (_, i) => g.py(d.lo + (i + 0.5) * (d.hi - d.lo) / d.rows)), {width: 1.2, dash: [3, 3], color: INK.mid});
+  else if (d.fp) line(c, right, d.fp.p.map(p => right.x + p / top * right.w), d.fp.x.map(g.py), {width: 2});
   c.fillStyle = INK.mid; c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillText(`density at t = ${fmt(T)}`, right.x, right.y - 5);
-  c.textBaseline = 'top'; c.textAlign = 'right'; c.fillStyle = INK.low; c.fillText(d.fp ? `line: Fokker–Planck · KS ${fmt(d.fp.ks, 2)}` : 'fill: paths', right.x + right.w, right.y + right.h + 5);
+  c.textBaseline = 'top'; c.textAlign = 'right'; c.fillStyle = INK.low; c.fillText(lean ? 'dashes: as drawn' : d.fp ? `line: Fokker–Planck · KS ${fmt(d.fp.ks, 2)}` : 'fill: paths', right.x + right.w, right.y + right.h + 5);
   for (const [i, l] of R.deck.legs.entries()) {
     if (d.unit !== 'S') break; const b = R.price.legs[l.name]?.pde?.boundary, on = lit() === l.name;
     if (b) { line(c, box, b.map(p => f.px(p[0])), b.map(p => f.py(p[1])), {width: 2.4, dash: [8, 4]}); const p = b[Math.floor(b.length * 0.35)]; tag(c, `S*(t) ${l.name}`, f.px(p[0]), f.py(p[1]) + 14, {color: INK.hi}); }
@@ -140,8 +156,8 @@ function drawPaths(d) {
   }
   map = {...f, kind: 'paths'};
   if (hover?.x !== undefined && hover.x >= 0 && hover.x <= T) { line(c, box, [f.px(hover.x), f.px(hover.x)], [box.y, box.y + box.h], {width: 1, color: INK.mid, dash: [2, 3]}); line(c, box, [box.x, box.x + box.w], [f.py(hover.y), f.py(hover.y)], {width: 1, color: INK.mid, dash: [2, 3]}); }
-  scope.setAttribute('aria-label', `${d.paths} simulated paths to ${T} years, drawn by ${d.by}. ${d.fp ? `Kolmogorov-Smirnov distance to the Fokker-Planck density ${fmt(d.fp.ks, 2)}.` : ''}`);
-  if (!R.pending) $('status').textContent = `${d.by} · ${d.paths.toLocaleString('en')} paths × ${d.t.length - 1} steps in ${Math.round(d.ms)} ms`;
+  scope.setAttribute('aria-label', `${d.paths} simulated paths to ${T} years, drawn by ${d.by}. ${lean ? `${tilted(lean)}.` : d.fp ? `Kolmogorov-Smirnov distance to the Fokker-Planck density ${fmt(d.fp.ks, 2)}.` : ''}`);
+  if (!R.pending) $('status').textContent = lean ? tilted(lean) : `${d.by} · ${d.paths.toLocaleString('en')} paths × ${d.t.length - 1} steps in ${Math.round(d.ms)} ms`;
 }
 
 function drawPayoff(d) {

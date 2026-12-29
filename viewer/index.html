@@ -28,6 +28,7 @@ main{display:grid;grid-template-columns:minmax(300px,27vw) minmax(0,1fr);min-hei
 #tabs{display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid #1f1f22;overflow-x:auto;scrollbar-width:none}#tabs button{border-color:transparent;background:none;color:#96969d;font-size:11px;letter-spacing:.5px;padding:3px 8px}#tabs button[aria-selected=true]{border-color:#fff;color:#fff;background:#1b1b1d}
 #legs{font-size:11px;color:#96969d}#legs button{padding:1px 8px;display:inline-flex;align-items:center;gap:7px}#legs svg{flex:none}
 #greeks{display:flex;gap:4px;margin-left:auto}#greeks button{padding:1px 6px;font-size:10.5px}
+#tilt{display:flex;align-items:center;gap:8px;margin-left:auto;white-space:nowrap}#tilt[hidden]{display:none}#tilt label{display:flex;align-items:center;gap:5px;cursor:pointer}#tilt input{accent-color:#fff;margin:0}#tilt-to{width:110px}#tilt-to:disabled{opacity:.4}#tilt-is{min-width:42px;color:#fff}
 #stage{position:relative;min-height:0;margin:6px 8px;border:1px solid #2a2a2e;border-radius:6px;overflow:hidden;touch-action:none}
 #scope{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair}#scope:focus-visible{outline-offset:-3px}
 #pins{position:absolute;inset:0;pointer-events:none}
@@ -62,7 +63,8 @@ footer{display:flex;align-items:center;justify-content:space-between;gap:20px;pa
     </section>
     <section id="right" aria-label="Scope">
       <div id="tabs" role="tablist" aria-label="View"></div>
-      <div id="legs"><div id="chips" role="group" aria-label="Legs" style="display:flex;gap:6px"></div><div id="greeks" role="group" aria-label="Trace"></div></div>
+      <div id="legs"><div id="chips" role="group" aria-label="Legs" style="display:flex;gap:6px"></div><div id="greeks" role="group" aria-label="Trace"></div>
+        <div id="tilt" role="group" aria-label="Reweight the paths" hidden><label title="Weigh the drawn paths so that S is lognormal, with this volatility, at every expiry"><input id="tilt-on" type="checkbox"> reweight to volatility</label><input id="tilt-to" type="range" min="60" max="120" step="1" value="80" aria-label="Volatility to reweight to, as a share of the model's" disabled><output id="tilt-is" for="tilt-to"></output></div></div>
       <div id="stage" role="tabpanel" aria-label="Scope">
         <canvas id="scope" tabindex="0" role="img"></canvas>
         <div id="pins"></div>

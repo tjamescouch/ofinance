@@ -208,6 +208,22 @@ def test_paths_reweighted_to_two_given_marginals():
         assert math.exp(-0.05 * t) * float(w @ np.maximum(s - 105, 0)) == pytest.approx(want, rel=0.02)
 
 
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton"])
+def test_a_reweighted_book_is_black_scholes_where_only_the_end_matters(model):
+    text = MODELS[model] + "C 1 call K=105 T=1\nP 1 put K=95 T=0.5\nG 1 asian-call K=100 T=1 obs=4\n"
+    deck, vol, t = f.parse(text), 0.18, [i / 16 for i in range(17)]
+    m, dr = deck["model"], f.Draws(65536, 1)
+    got = f.reweighted(deck, f.simulate(m, np.array(t), dr), dr, vol)
+    assert abs(got["drift"]) < 5e-4 and 0.5 * 65536 < got["effective"] < 65536
+    bs = f.parse(f".model gbm S0=100 r={m['r']} q={m['q']} sigma={vol}\nA 1 call K=100 T=1")["model"]
+    for g in deck["legs"][:2]:
+        assert got["legs"][g["name"]]["PV"] == pytest.approx(f.closed(bs, g)["PV"], abs=5e-4 * 100), g["name"]
+    theirs = js.run({"x": {"do": "reweighted", "deck": text, "t": t, "vol": vol, "n": 65536}})["x"]
+    for name, leg in got["legs"].items():
+        assert theirs["legs"][name]["PV"] == pytest.approx(leg["PV"], rel=1e-9) and theirs["legs"][name]["before"] == pytest.approx(leg["before"], rel=1e-9)
+    assert theirs["effective"] == pytest.approx(got["effective"], rel=1e-9)
+
+
 def test_value_at_risk_of_a_short_put():
     r = book(GBM + "A -1 put K=100 T=1\n.mc paths=262144 steps=4")    # the loss is counted from today's value of the book
     ST = 100 * math.exp((0.03 - 0.02) + 0.2 * stats.norm.ppf(0.01))

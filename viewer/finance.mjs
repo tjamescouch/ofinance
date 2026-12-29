@@ -988,6 +988,19 @@ export function reweight(values, cdfs, bins = 64, rounds = 200) {
   }
   return w;
 }
+
+// The book on paths reweighted so that S is lognormal with volatility vol at every leg's expiry. The paths stay as they
+// were drawn, so what depends on the way there still follows the deck's own model.
+export function reweighted(deck, sim, vol, bins = 1024) {
+  const {model: m, legs, mc} = deck, {t, S} = sim, {r, q, S0} = m, N = S[0].length, dr = new Draws(N, mc.seed), expiries = [...new Set(legs.map(g => g.T))].sort((a, b) => a - b), last = expiries.at(-1);
+  const w = reweight(expiries.map(T => S[index(t, T)]), expiries.map(T => s => k.bs_digital(S0, s, T, r, q, vol, -1)[0] * exp(r * T)), bins), under = y => { let s = 0; for (let p = 0; p < N; p++) s += w[p] * y[p]; return s; };
+  const out = {vol, effective: 1 / under(w), drift: under(S[index(t, last)]) * exp((q - r) * last) / S0 - 1, legs: {}, w};
+  for (const g of legs) {
+    if (g.ex !== 'european' || (['merton', 'kou'].includes(m.kind) && !sim.J && ('B' in g || g.kind.startsWith('lookback')))) continue;    // the GPU keeps no record of the jumps
+    try { const {y} = value(m, g, sim, dr); out.legs[g.name] = {before: mean(y), PV: under(y), lognormal: closed({kind: 'gbm', S0, r, q, sigma: vol}, g)?.PV ?? null}; } catch (e) { if (!(e instanceof Refused)) throw e; }
+  }
+  return out;
+}
 export {ncdf};
 
 // Implied volatility and the risk-neutral chance of ending in the money, for the telemetry card.

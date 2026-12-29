@@ -1,16 +1,18 @@
-// Every number on the page is computed here, off the UI thread. Jobs are {id, text, view, leg, quick}; answers are {id, part, ...}.
+// Every number on the page is computed here, off the UI thread. Jobs are {id, text, view, leg, quick}; answers are {id, part, ...}. A job may also be only {view} or {tilt}.
 import * as f from './finance.mjs';
 import {parse, Refused, RATES} from './deck.mjs';
 import {divisions} from './plot.mjs';
 import {MODELS, openGpu, simulateOnGpu} from './gpu.mjs';
 
 const memo = new Map();
-let latest = 0, wanted = 'payoff', gpu;
+let latest = 0, wanted = 'payoff', gpu, tilt = null, drawn = null;    // tilt: the volatility to reweight to, as a share of the model's own; drawn: the last paths
 const breathe = () => new Promise(r => setTimeout(r));
 const post = (id, part, data) => postMessage({id, part, ...data});
 
 globalThis.onmessage = ({data: job}) => {
-  wanted = job.view ?? wanted; if (job.text === undefined) return;    // only another tab: do that part next
+  wanted = job.view ?? wanted;
+  if (job.tilt !== undefined) { tilt = job.tilt; if (job.text === undefined && drawn?.id === latest) post(latest, 'tilt', lean(drawn)); }
+  if (job.text === undefined) return;    // only another tab, or another weighting: do that part next
   latest = job.id; run(job).catch(e => post(job.id, 'error', {message: e.message, stack: e.stack}));
 };
 
@@ -44,6 +46,14 @@ async function run({id, text, view, leg, quick}) {
   post(id, 'done', {ms: performance.now() - t0});
 }
 
+// The drawn paths reweighted to another volatility: their columns, their density, and what that does to each leg.
+function lean({deck, sim, vol, columns, density}) {
+  if (tilt === null) return {tilt: null};
+  const {w, ...told} = f.reweighted(deck, sim, tilt * vol), n = sim.t.length - 1;
+  const c = columns(w);
+  return {tilt, ...told, columns: c, density: density(c[n]), paths: w.length};
+}
+
 async function cloud(id, deck) {
   const {model: m, legs, mc} = deck, t0 = performance.now();
   if (!legs.length) return post(id, 'cloud', {refused: 'the deck has no legs, so there is no horizon to simulate to'});
@@ -62,13 +72,16 @@ async function cloud(id, deck) {
   if (latest !== id) return;
   const {t, S} = sim, n = t.length - 1, N = S[0].length, rows = 160, sorted = S[n].slice().sort(), marks = RATES.has(m.kind) || m.kind === 'basket' ? [] : legs.flatMap(g => [g.K, g.B]).filter(Boolean);
   let lo = Math.min(sorted[Math.floor(N * 0.001)], S[0][0], ...marks), hi = Math.max(sorted[Math.floor(N * 0.998)], S[0][0], ...marks); const pad = 0.06 * (hi - lo) || 1; lo -= pad; hi += pad;
-  const count = v => { const h = new Float32Array(rows); for (const s of v) { const b = Math.floor((s - lo) / (hi - lo) * rows); if (b >= 0 && b < rows) h[b]++; } return h; };
-  const columns = S.map(count), density = columns[n].map(c => c / N / ((hi - lo) / rows)), few = 48, lines = Array.from({length: few}, (_, i) => Float32Array.from(S, s => s[Math.floor((i + 0.5) * N / few)]));
+  const count = (v, w) => { const h = new Float32Array(rows), up = rows / (hi - lo); for (let p = 0; p < N; p++) { const b = Math.floor((v[p] - lo) * up); if (b >= 0 && b < rows) h[b] += w ? w[p] * N : 1; } return h; };
+  const spread = h => h.map(c => c / N / ((hi - lo) / rows)), columns = S.map(v => count(v)), density = spread(columns[n]), few = 48, lines = Array.from({length: few}, (_, i) => Float32Array.from(S, s => s[Math.floor((i + 0.5) * N / few)]));
   let fp = null;
   try {
     const d = f.fokkerPlanck(m, t[n]); fp = {x: Array.from(d.x, d.log ? Math.exp : v => v), p: Array.from(d.p, (p, i) => d.log ? p / Math.exp(d.x[i]) : p), mass_error: d.mass_error, lowest: d.lowest, ks: f.ksDistance(S[n], d)};
   } catch (e) { if (!(e instanceof Refused)) throw e; }
-  post(id, 'cloud', {t, lo, hi, rows, columns, density, lines, fp, by, why, ms, paths: N, summary, unit: RATES.has(m.kind) ? 'r' : m.kind === 'basket' ? deck.assets[0].name : 'S'});
+  const equity = !RATES.has(m.kind) && m.kind !== 'basket', vol = equity ? f.volSurface(m, [0], [t[n]]).iv[0][0] : NaN;
+  drawn = equity ? {id, deck, sim, vol, columns: w => S.map(v => count(v, w)), density: spread} : null;
+  post(id, 'cloud', {vol, t, lo, hi, rows, columns, density, lines, fp, by, why, ms, paths: N, summary, unit: RATES.has(m.kind) ? 'r' : m.kind === 'basket' ? deck.assets[0].name : 'S'});
+  if (drawn && tilt !== null) post(id, 'tilt', lean(drawn));
 }
 
 function smile(deck) {

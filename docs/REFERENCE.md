@@ -56,6 +56,7 @@ Vega, Vanna and Volga are per 1.00 of volatility, Theta is per year, Rho per 1.0
 - **Drag a strike or barrier**, or focus it with Tab and press ← → (Shift for larger steps). Only that number in the deck changes.
 - **Hover or arrow-key** over a curve or surface for the values there. Drag a 3D surface to turn it, or hold Shift with the arrow keys.
 - **⌘↵ / Ctrl↵** runs the deck. **SHARE** puts the whole deck in the link; nothing is uploaded. **CSV** saves the table.
+- **Reweight to volatility**, on PATHS & DENSITY, gives the drawn paths new weights so that S is lognormal with the volatility you choose at every leg's expiry. The table then compares each leg before and after, with Black–Scholes at that volatility beside them. A leg that depends only on S at expiry should match Black–Scholes; for a barrier or an average, the difference is what the model's own paths add.
 - Results that belong to the previous deck are dimmed until the new ones arrive.
 
 ## How it computes
@@ -93,7 +94,7 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 - **Gamma, Vanna and Volga by Monte Carlo** are given under `gbm` only.
 - **The lookback formula** needs r ≠ q; otherwise the other engines answer.
 - **Speed.** Measured in a browser on an Apple-silicon Mac, a typical drag frame takes about 1 ms or less with closed forms, 7 ms under Heston, and 3–10 ms with a one-dimensional PDE; American exercise under Heston takes 6 ms in Node. Two cases miss 16 ms: a knock-in under Heston (18 ms in Node), and dragging a leg that only simulation can price, such as an arithmetic Asian (55 ms). The first frame, and any frame that rescales the axis, computes every leg and takes longer.
-- **Path reweighting** to given marginals (`reweight` in both engines) has no control on the page.
+- **Path reweighting** cannot reach further than the paths did. Above the model's own volatility the tails run short: at 120% of it, the top of the slider, the forward was up to 0.1% low in our measurements. The status line gives that error and how many equal paths the weighted ones are worth. It covers equity models and European legs, and its only target is a lognormal law; fitted quotes are not a target yet.
 
 ## Files
 
