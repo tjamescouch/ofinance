@@ -1,16 +1,16 @@
 # differential-verification
 
-continuous oracle verification holding both the python reference engine and the browser javascript / webgpu engine against closed-form stochastic calculus identities and `quantlib`.
+continuous oracle verification holding both the python reference engine and the browser javascript and WebGPU engines against closed-form stochastic calculus identities and `QuantLib`.
 
 ## flow
 
-1. symbolic ito & greek referee checks `sel2metal`-generated milstein diffusion derivatives, ito generator hessians, and pathwise automatic-differentiation sensitivities against central finite differences (`< 1e-8` in float64).
-2. analytical closed-form oracle checks black-scholes-merton prices and all analytic greeks (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`, `Vanna`, `Volga`), margrabe exchange options, geometric asian options, rubinstein-reiner single-barrier options, vasicek / cir zero-coupon bond formulas, hagan asymptotic `sabr`, and carr-madan fourier `heston` to `< 1e-7` relative accuracy.
-3. seeded differential derivatives corpus (`>= 250` randomized multi-model decks spanning european, american, barrier, asian, basket, heston, jump-diffusion, and short-rate claims) compares `src/ofinance.py` and `viewer/finance.mjs` directly against `QuantLib-Python` (`quantlib`) in ci (`< 1e-6` relative on closed-form/fourier, `< 5e-4` on crank-nicolson pde and american early exercise, and `< 3` standard errors on variance-reduced monte carlo, or `5e-4 * S0` where the time step's own error is larger; the 2d heston pde is held to `1e-3`).
-4. fokker-planck vs ito duality test evolves 65,536 webgpu paths (under software vulkan in ci) and compares empirical terminal distributions and moments against the forward fokker-planck pde density (`kolmogorov-smirnov < 1e-2`).
-5. discrete delta-hedging convergence test verifies that self-financing replication variance shrinks monotonically across `12 -> 52 -> 252 -> 1,008` re-hedging steps on simulated gbm paths.
+1. symbolic Itô and Greek checks compare `sel2metal`-generated Milstein diffusion derivatives, Itô generator Hessians, and pathwise automatic-differentiation sensitivities against central finite differences (`< 1e-8` in float64).
+2. analytical closed-form checks verify Black-Scholes-Merton prices and all analytic Greeks (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`, `Vanna`, `Volga`), non-central chi-square `CEV` prices and zero-absorption probabilities (`0 < beta < 1`), Margrabe exchange options, geometric Asian options, Rubinstein-Reiner single-barrier options, Vasicek and CIR zero-coupon bonds, Hagan asymptotic `SABR`, and Carr-Madan Fourier `Heston` to `< 1e-7` relative accuracy.
+3. seeded `>= 250`-deck differential corpus spanning vanilla, barrier, American, Asian, lookback, correlated basket, Heston, Merton jump-diffusion, `CEV`, `SABR`, and short-rate families compares both the Python reference solver and the browser solver directly against `QuantLib` (`< 1e-7` relative on closed-form, `< 5e-4` on 1d Crank-Nicolson PDE and American early exercise, `< 1e-3` on 2d Heston PDE, and `< max(3 * stderr, 5e-4 * S0)` on variance-reduced Monte Carlo).
+4. Fokker-Planck versus Itô duality and WebGPU parity checks evolve `65,536` WebGPU paths across `GBM`, `CEV` (including zero-absorbing regimes), `Heston`, jump-diffusion, `SABR`, baskets, and short rates under software Vulkan in CI, verifying pathwise median parity (`< 1e-5`), `VaR_99` parity (`< 1e-3`), and terminal distribution agreement against forward Fokker-Planck PDE density (`Kolmogorov-Smirnov < 1e-2`).
+5. discrete delta-hedging convergence checks verify that self-financing replication variance shrinks monotonically across `12 -> 52 -> 252 -> 1,008` re-hedging steps on simulated `GBM` paths.
 
 ## failure modes
 
-- american exercise boundary discretization noise between binomial/pde and `LSM` monte carlo: oracle compares crank-nicolson pde against `QuantLib` `FdBlackScholesVanillaEngine` (`< 5e-4`) and checks `LSM` against the same contract with `50` exercise dates: never above it, and at most `5e-3` below beyond `3 * stderr`.
-- crank-nicolson oscillation near digital or barrier discontinuities: rannacher `4` half-step backward-euler damping at payoff/barrier kinks is enforced and checked for non-oscillatory `Gamma`.
+- American early-exercise discretization bias between PDE and `LSM` Monte Carlo: oracle holds the Crank-Nicolson policy-iteration PDE against `QuantLib` `FdBlackScholesVanillaEngine` (`< 5e-4`) and compares `LSM` against the matching `50`-date Bermudan PDE value—never exceeding the upper bound beyond `3 * stderr + 1e-4 * max(PV, 1)` and falling at most `1e-3 * max(PV, 1)` below `3 * stderr`.
+- Crank-Nicolson Gamma oscillation near digital or barrier payoff kinks: Rannacher half-step backward-Euler damping at payoff and barrier discontinuities is enforced and verified for non-oscillatory `Gamma`.

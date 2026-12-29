@@ -1,27 +1,28 @@
 # payoff-and-greeks
 
-declarative contingent-claim payoff specification and exact symbolic sensitivity engine computing first- and second-order greeks without finite-difference bump-and-revalue noise.
+declarative contingent-claim payoff specification and exact symbolic sensitivity engine computing first- and second-order greeks without unseeded bump-and-revalue noise.
 
 ## state
 
 - instrument schedule: strikes `K`, maturities `T`, observation dates `t_1..t_M`, barrier levels `B`, rebate amounts, and multi-leg portfolio weights
-- smoothing bandwidth `eps` for discontinuous digital or barrier payoffs and likelihood-ratio (score-function / malliavin weight) accumulators
+- smoothing bandwidth `eps` for discontinuous digital or barrier payoffs and likelihood-ratio (score-function / Malliavin weight) accumulators
 
 ## capabilities
 
-- express european calls and puts, vertical/butterfly/calendar spreads, straddles, digitals, asian arithmetic/geometric averages, up/down knock-in and knock-out barriers, lookbacks, and multi-asset rainbow/basket claims [partial: under sabr, barriers and lookbacks have a monte carlo price but no greeks, and early exercise is refused, as it is for knock-ins under every model]
-- compute exact pathwise automatic-differentiation sensitivities (`Delta = dV/dS0`, `Vega = dV/dsigma`, `Rho = dV/dr`, `Theta = -dV/dT`, plus heston `dV/dv0`, `dV/dxi`, `dV/drho`) in a single reverse-mode pass
-- compute unbiased `Gamma = d2V/dS0^2`, `Vanna = d2V/(dS0 dsigma)`, `Volga = d2V/dsigma^2`, and discontinuous digital/barrier greeks via hybrid pathwise + likelihood-ratio / malliavin weights [partial: second-order monte carlo greeks under gbm, and under cev and heston for calls, puts and digitals only; heston volatility derivatives, and all cev greeks once paths reach zero, are central differences, not unbiased]
+- express European calls and puts, vertical/butterfly/calendar spreads, straddles, digitals, Asian arithmetic and geometric averages, up/down knock-in and knock-out barriers, lookbacks, and multi-asset rainbow/basket claims [partial: under `SABR`, barriers and lookbacks have a Monte Carlo price without Greeks, and early exercise is refused under `SABR` and on knock-in barriers across all models]
+- compute exact pathwise automatic-differentiation sensitivities (`Delta = dV/dS0`, `Vega = dV/dsigma`, `Rho = dV/dr`, `Theta = -dV/dT`, plus Heston `dV/dv0`, `dV/dxi`, `dV/drho`) in a single reverse-mode pass
+- compute `Gamma = d2V/dS0^2`, `Vanna = d2V/(dS0 dsigma)`, `Volga = d2V/dsigma^2`, and discontinuous digital/barrier Greeks via hybrid pathwise and likelihood-ratio / Malliavin weights [partial: second-order Monte Carlo Greeks are available under `GBM`, and under `CEV` and `Heston` for calls, puts, and digitals; Heston volatility derivatives and `CEV` Greeks when paths absorb at zero use common-random-number central differences]
+- compute full `D x D` multi-asset cross-Greeks (`Cross-Gamma` `d2V/(dS_i dS_j)`, `Correlation Vega` `dV/drho_ij`, and per-constituent `Delta`/`Vega` matrices) across correlated Basket, Rainbow, Worst-of, and Bermudan autocallable claims on WebGPU via Cholesky-inverted Malliavin integration-by-parts weights [not-implemented: correlated European basket pricing and first-order per-asset sensitivities run on CPU today; multi-asset Bermudan early exercise and WebGPU Malliavin cross-Gamma / correlation-sensitivity tensors are not yet built]
 
 ## interfaces
 
 exposes:
-- portfolio present value `V`, standard error, and full greek matrix (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`, `Vanna`, `Volga`) per leg and across spot-by-time grids
+- portfolio present value `V`, standard error, and Greek matrix (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`, `Vanna`, `Volga`) per leg and across spot-by-time grids
 
 depends on:
-- [sde-models](sde-models.md) for path tangent / adjoint propagation and score weights
+- [sde-models](sde-models.md) for path tangent and adjoint propagation and score weights
 
 ## invariants
 
-- european call and put prices and all five primary greeks (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`) satisfy exact put-call parity (`C - P = S0 * exp(-q*T) - K * exp(-r*T)`) within `1e-10` on pde/closed-form solves and within statistical standard error on pathwise monte carlo
-- pathwise automatic-differentiation `Delta` and `Vega` on smooth payoffs have strictly lower monte carlo variance than unseeded bump-and-revalue finite differences and match common-random-number central differences within `1e-6` per path
+- European call and put prices and all five primary Greeks (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`) satisfy put-call parity (`C - P = S0 * exp(-q*T) - K * exp(-r*T)`) within `1e-10` on PDE and closed-form solves and within statistical standard error on pathwise Monte Carlo
+- pathwise automatic-differentiation `Delta` and `Vega` on smooth payoffs have strictly lower Monte Carlo variance than unseeded bump-and-revalue finite differences and match common-random-number central differences within `1e-6` per path
