@@ -1,0 +1,11 @@
+[project]
+name = "ofinance"
+version = "0.1.0"
+description = "Open Stochastic Calculus & Quantitative Derivatives Workbench — Itô simulation, Feynman–Kac / Fokker–Planck solvers, surface calibration and Greeks, with every derivative taken from one Selection Calculus (.sel) file"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]

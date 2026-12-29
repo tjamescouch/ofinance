@@ -1,0 +1,79 @@
+"""The workbench in a real Chrome: the page as a reader drives it, and WebGPU's paths against float64's."""
+import os
+
+import pytest
+
+import chrome
+import ofinance as f
+
+pytestmark = pytest.mark.skipif(not chrome.find(), reason="needs Chrome")
+
+GBM = ".model gbm S0=100 r=0.04 q=0.01 sigma=0.25\nA 1 call K=100 T=1\n"
+GPU = {"gbm": GBM, "cev": ".model cev S0=100 r=0.03 q=0.01 sigma=0.2 beta=0.5\nA 1 call K=100 T=1\n",
+       "heston": ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 call K=100 T=1\n",
+       "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 muJ=-0.1 sigmaJ=0.15\nA 1 call K=100 T=1\n",
+       "kou": ".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5\nA 1 call K=100 T=1\n"}
+
+
+@pytest.fixture(scope="module")
+def page():
+    return chrome.run({}, page="ui.html")["results"]
+
+
+def test_the_page_prices_its_first_deck_without_an_error(page):
+    assert page["errors"] == []
+    for text in ("WING_P", "SHORT_C", "3.1022", "Book"):    # 3.1022 is Black-Scholes for the short call
+        assert text in page["table"]
+
+
+def test_legs_strikes_and_expiries_are_controls(page):
+    assert page["legs"] == 4 and page["expiries"] == 4
+    assert page["strikes"][0] == ["slider", 0, "WING_P strike", "80"] and len(page["strikes"]) == 4
+
+
+def test_dragging_a_strike_edits_one_number(page):
+    before, after, table = page["drag"]
+    changed = [(a, b) for a, b in zip(before.splitlines(), after.splitlines()) if a != b]
+    assert len(changed) == 1 and changed[0][0].startswith("SHORT_C")
+    strike = float(changed[0][1].split("K=")[1].split()[0])
+    assert 110 < strike < 125 and changed[0][1] == changed[0][0].replace("K=110", changed[0][1].split()[3])
+    m = f.parse(after)["model"]
+    assert f"{f.closed(m, f.parse(after)['legs'][2])['PV']:.6g}"[:5] in table
+    assert float(page["key"].split("SHORT_C -1 call K=")[1].split()[0]) > strike
+    assert "SHORT_C" in page["live"] and "Delta" in page["card"]
+
+
+def test_every_view_draws(page):
+    for name, v in page["views"].items():
+        assert v["selected"] == "true", name
+        if name == "calibration":
+            assert ".quote" in v["message"]    # this deck has nothing to calibrate, and says so
+        else:
+            assert v["ink"] > 500 and not v["message"], (name, v)
+    assert "65,536 paths" in page["views"]["paths"]["status"]
+
+
+def test_presets_warnings_and_refusals(page):
+    assert "AMER" in page["american"]
+    assert "calendar arbitrage" in page["svi"][0] and page["svi"][2] == "true"
+    assert "Feller" in page["feller"]
+    assert "sigma must be positive" in page["refused"][0] and "no .model" in page["empty"]
+
+
+def test_a_share_link_opens_the_same_deck(page):
+    assert page["hash"].startswith("#deck=") and page["shared"] == page["key"]
+
+
+def test_webgpu_paths_are_float64s():
+    out = chrome.run({k: {"deck": t, "density": k in ("gbm", "cev", "heston")} for k, t in GPU.items()})
+    if not out["adapter"]:
+        assert not os.environ.get("OFINANCE_REQUIRE_GPU"), "no WebGPU adapter"
+        pytest.skip("no WebGPU adapter")
+    for name, r in out["results"].items():
+        assert "error" not in r, r
+        assert r["median"] < 1e-5 and r["p99"] < 1e-3, (name, r["median"], r["p99"])
+        for a, b in zip(r["gpu"]["martingale"], r["cpu"]["martingale"]):
+            assert a == pytest.approx(b, abs=1e-4)
+        assert r["gpu"]["VaR99"] == pytest.approx(r["cpu"]["VaR99"], rel=1e-3)
+        if r["ks"] is not None:    # Ito against Fokker-Planck, on 65,536 paths
+            assert r["ks"] < 1e-2, name

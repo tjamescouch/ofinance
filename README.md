@@ -4,6 +4,28 @@ Open Stochastic Calculus & Quantitative Derivatives Workbench — a browser-nati
 
 In quantitative libraries, thousands of lines of C++ hand-code Milstein diffusion derivatives ($\sigma\sigma'$), Itô Hessian convexity terms, Dupire local-volatility partials, and per-payoff Greeks ($\Delta, \Gamma, \mathcal{V}, \Theta, \text{Vanna}, \text{Volga}$). In `ofinance`, stochastic drift/diffusion laws and payoffs live once in `sel/stochastic.sel`, and `sel` derives exact analytical derivatives symbolically (`'[S]`, `'[sigma]`, `'[S]'[S]`), compiling directly to browser JavaScript and 65,536-path WebGPU WGSL via [`sel2metal`](https://github.com/tjamescouch/sel2metal) and held against closed-form stochastic calculus identities and `QuantLib` in CI.
 
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python src/run.py                             # the workbench, served locally
+.venv/bin/python src/ofinance.py examples/condor.deck   # the reference engine, in the terminal
+.venv/bin/pytest -n auto                                # needs Node; Chrome too for the browser tests
+```
+
+## What it does
+
+- **Models**: GBM, CEV, Heston, SABR, Merton and Kou jumps, Vasicek, CIR and Hull–White short rates, and correlated baskets.
+- **Claims**: calls, puts, digitals, forwards, Asian averages, barriers, lookbacks, American and Bermudan exercise, basket and exchange options, bonds and bond options, in any number of legs.
+- **Up to three independent prices per leg**: closed form or Fourier integral, PDE, and Monte Carlo with its 95% interval, side by side.
+- **The workbench**: drag strikes on the payoff diagram, watch 65,536 WebGPU paths against the Fokker–Planck density, turn the implied and local volatility surfaces, calibrate Heston, SABR or SVI to quotes with arbitrage warnings, and see hedging error shrink as you rebalance more often. It is a static page with no server.
+
+## How it is checked
+
+Both engines, Python and JavaScript, are held against `QuantLib` on 300 seeded decks. Closed forms and Fourier prices agree to 1e-7 relative, PDE prices to 5e-4 (Heston's to 1e-3). Every symbolic derivative is compared with central differences to 1e-8, WebGPU paths with float64 paths, and the page is driven in headless Chrome.
+
+The deck language, tolerances and known limits are in [`docs/REFERENCE.md`](docs/REFERENCE.md); sample decks are in [`examples/`](examples/README.md).
+
+For study and research. It gives no investment advice and connects to no market.
+
 ## Specification (`owl/`)
 
 This repository is specified in [OWL](https://github.com/tjamescouch/owl):

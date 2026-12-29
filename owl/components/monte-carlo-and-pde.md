@@ -10,10 +10,10 @@ dual primal-and-dual pricing engine running 65,536-path variance-reduced gpu mon
 
 ## capabilities
 
-- simulate up to `65,536` antithetic + control-variate sde paths in parallel on webgpu, re-verifying extreme payoff quantiles (`VaR_99`, `CVaR_99`) and summary moments in float64 [not-implemented: greenfield spec]
-- price american and bermudan early-exercise claims via longstaff-schwartz least-squares monte carlo (`LSM` with laguerre/chebyshev basis) and projected-sor crank-nicolson pde obstacle solving [not-implemented: greenfield spec]
-- solve the backward feynman-kac pricing pde and forward fokker-planck density pde (`dp/dt = -d/dS(mu * p) + 0.5 * d2/dS2(sigma^2 * p)`) on `(t, S)` and `(t, S, v)` grids with rannacher half-steps at payoff kinks to eliminate crank-nicolson gamma oscillation, plus schrodinger-bridge / optimal-transport path reweighting across terminal marginals [not-implemented: greenfield spec]
-- price heston characteristic-function fourier integrals (carr-madan / lewis) in float64 as an exact semi-analytical reference inside both cli and browser [not-implemented: greenfield spec]
+- simulate up to `65,536` antithetic + control-variate sde paths in parallel on webgpu, re-verifying extreme payoff quantiles (`VaR_99`, `CVaR_99`) and summary moments in float64 [partial: webgpu gives paths, density and tail quantiles; control variates and greeks run in float64 on the cpu; sabr, basket and short-rate paths have no gpu kernel]
+- price american and bermudan early-exercise claims via longstaff-schwartz least-squares monte carlo (`LSM` with laguerre/chebyshev basis) and projected-sor crank-nicolson pde obstacle solving [partial: the obstacle problem is solved by policy iteration, not projected sor; `LSM` is a slightly low estimate]
+- solve the backward feynman-kac pricing pde and forward fokker-planck density pde (`dp/dt = -d/dS(mu * p) + 0.5 * d2/dS2(sigma^2 * p)`) on `(t, S)` and `(t, S, v)` grids with rannacher half-steps at payoff kinks to eliminate crank-nicolson gamma oscillation, plus schrodinger-bridge / optimal-transport path reweighting across terminal marginals [partial: no pde for jump, sabr, short-rate or basket prices; path reweighting is in both engines but not on the page]
+- price heston characteristic-function fourier integrals (carr-madan / lewis) in float64 as an exact semi-analytical reference inside both cli and browser
 
 ## interfaces
 

@@ -1,0 +1,9 @@
+* Two correlated assets. .corr must leave the matrix positive semidefinite.
+.model basket r=0.04
+.asset OIL S0=80 q=0.01 sigma=0.35 w=1
+.asset GAS S0=70 q=0.0  sigma=0.45 w=1
+.corr OIL GAS 0.6
+SPREAD 1 exchange T=1            ; Margrabe
+BSKT   1 basket-call K=150 T=1
+WORST  1 worstof-call K=65 T=1
+.end

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0a0a0a">
+<title>ofinance — Open Stochastic Calculus &amp; Quantitative Derivatives Workbench</title>
+<meta name="description" content="Browser-native Itô path simulator, Feynman–Kac and Fokker–Planck solver, volatility-surface calibrator and Greeks scope, with every derivative taken symbolically from one .sel file.">
+<link rel="canonical" href="https://tjamescouch.github.io/ofinance/">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0a0a0a;color:#e5e5e5;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;overflow:hidden}
+#app{display:grid;grid-template-rows:40px minmax(0,1fr) 24px;height:100vh;height:100dvh}
+header,.bar,#legs{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #1f1f22;overflow-x:auto;scrollbar-width:none}
+h1{font-weight:700;letter-spacing:1.8px;color:#fff;font-size:12.5px;white-space:nowrap;margin:0}h1 span{color:#777;font-weight:400}
+select,button{background:#101011;color:#d4d4d8;border:1px solid #2e2e32;padding:3px 9px;font:inherit;cursor:pointer;border-radius:2px;white-space:nowrap}
+select:hover,button:hover{border-color:#8a8a90;color:#fff}
+button.primary{background:#fff;color:#000;border-color:#fff;font-weight:700}button.primary:hover{background:#d4d4d8;color:#000}
+button[aria-selected=true],button[aria-pressed=true]{border-color:#fff;color:#fff;background:#1b1b1d}
+:focus-visible{outline:2px solid #fff;outline-offset:1px}
+#ledger{margin-left:auto;color:#96969d;font-size:11px;white-space:nowrap}#ledger b{color:#fff;font-weight:600}
+main{display:grid;grid-template-columns:minmax(300px,27vw) minmax(0,1fr);min-height:0}
+#left{display:grid;grid-template-rows:26px minmax(0,1fr) auto;border-right:1px solid #1f1f22;min-height:0}
+.bar{font-size:10.5px;letter-spacing:.8px;color:#96969d;justify-content:space-between}
+#deck{width:100%;height:100%;background:#0a0a0a;color:#e5e5e5;border:0;resize:none;padding:11px 13px;font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2;white-space:pre-wrap;overflow:auto}#deck:focus-visible{outline-offset:-2px;outline-width:1px}
+#notices{border-top:1px solid #1f1f22;padding:8px 13px;max-height:30vh;overflow:auto;color:#b4b4bb;font-size:11px}#notices p{margin:0 0 5px;text-wrap:pretty}#notices .bad{color:#fff;font-weight:600}
+#right{display:grid;grid-template-rows:34px 32px minmax(0,1fr) auto;min-height:0;min-width:0}
+#tabs{display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid #1f1f22;overflow-x:auto;scrollbar-width:none}#tabs button{border-color:transparent;background:none;color:#96969d;font-size:11px;letter-spacing:.5px;padding:3px 8px}#tabs button[aria-selected=true]{border-color:#fff;color:#fff;background:#1b1b1d}
+#legs{font-size:11px;color:#96969d}#legs button{padding:1px 8px;display:inline-flex;align-items:center;gap:7px}#legs svg{flex:none}
+#greeks{display:flex;gap:4px;margin-left:auto}#greeks button{padding:1px 6px;font-size:10.5px}
+#stage{position:relative;min-height:0;margin:6px 8px;border:1px solid #2a2a2e;border-radius:6px;overflow:hidden;touch-action:none}
+#scope{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair}#scope:focus-visible{outline-offset:-3px}
+#pins{position:absolute;inset:0;pointer-events:none}
+.pin{position:absolute;width:18px;margin-left:-9px;pointer-events:auto;cursor:ew-resize;touch-action:none}
+.pin::before{content:"";position:absolute;left:8.5px;top:0;bottom:0;border-left:1px dashed #8a8a90}.pin[data-barrier]::before{border-left:3px double #b4b4bb;left:7.5px}
+.pin span{position:absolute;left:50%;transform:translateX(-50%);background:#0a0a0a;border:1px solid #6a6a70;border-radius:2px;color:#e5e5e5;font-size:10px;line-height:14px;padding:0 5px;white-space:nowrap}
+.pin:hover::before,.pin:focus::before,.pin.sel::before{border-color:#fff}.pin:hover,.pin:focus{z-index:3}.pin:hover span,.pin:focus span,.pin.sel span{border-color:#fff;color:#fff;background:#1b1b1d}
+#card{position:absolute;z-index:4;background:rgba(10,10,10,.93);border:1px solid #3a3a40;border-radius:3px;padding:7px 10px;font-size:11px;color:#c4c4ca;pointer-events:none;white-space:pre;line-height:1.5;display:none}#card b{color:#fff}
+#message{position:absolute;inset:0;display:none;place-items:center;text-align:center;padding:30px;color:#b4b4bb;pointer-events:none;text-wrap:balance}
+#table{max-height:27vh;overflow:auto;border-top:1px solid #1f1f22}
+table{border-collapse:collapse;font-size:11px;width:100%;font-variant-numeric:tabular-nums}caption{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+th,td{padding:3px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid #18181a}thead th{color:#96969d;font-weight:500;position:sticky;top:0;background:#0a0a0a}th:first-child{text-align:left;padding-left:14px}tbody th{color:#e5e5e5;font-weight:600}td small{color:#96969d;font-size:10px}tr.sel{background:#161618}tr.total td,tr.total th{color:#fff;border-top:1px solid #3a3a40}.stale{opacity:.45}
+footer{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:0 12px;border-top:1px solid #1f1f22;color:#96969d;font-size:10.5px;white-space:nowrap;overflow:hidden}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media (max-width:860px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:28vh minmax(0,1fr)}#left{border-right:0;border-bottom:1px solid #1f1f22}#ledger{display:none}#preset{flex:1;min-width:0}footer span:last-child{display:none}}
+#table,#stage,#ledger{transition:opacity .1s}.stale #table,.stale #stage,.stale #ledger{opacity:.35;transition-delay:.2s}
+</style>
+<div id="app">
+  <header>
+    <h1>O<span>/</span>FINANCE</h1>
+    <select id="preset" aria-label="Preset deck"></select>
+    <button id="run" class="primary" title="Price the deck (Cmd or Ctrl + Enter)">RUN</button>
+    <button id="share" title="Copy a link that holds this deck">SHARE</button>
+    <button id="csv" title="Download the results table as CSV">CSV</button>
+    <div id="ledger" title="Monte Carlo: the martingale test, and the loss beyond which 1 path in 100 falls"></div>
+  </header>
+  <main>
+    <section id="left" aria-label="Deck">
+      <div class="bar"><label for="deck">DECK</label><span>⌘↵ RUN</span></div>
+      <textarea id="deck" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <div id="notices" role="status"></div>
+    </section>
+    <section id="right" aria-label="Scope">
+      <div id="tabs" role="tablist" aria-label="View"></div>
+      <div id="legs"><div id="chips" role="group" aria-label="Legs" style="display:flex;gap:6px"></div><div id="greeks" role="group" aria-label="Trace"></div></div>
+      <div id="stage" role="tabpanel" aria-label="Scope">
+        <canvas id="scope" tabindex="0" role="img"></canvas>
+        <div id="pins"></div>
+        <div id="message"></div>
+        <div id="card"></div>
+      </div>
+      <div id="table" tabindex="0" role="region" aria-label="Results"></div>
+    </section>
+  </main>
+  <footer><span id="status">starting</span><span>Vega per 1.00 of volatility · Theta per year · ± is 95% confidence · for study, not investment advice</span></footer>
+  <div id="live" class="sr" aria-live="polite"></div>
+</div>
+<script type="module" src="app.mjs"></script>
+</html>

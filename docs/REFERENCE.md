@@ -1,0 +1,108 @@
+# Reference
+
+## Decks
+
+A deck is plain text. `*` or `#` starts a comment line, `;` comments out the rest of a line, `.end` stops reading. Times are in years, rates and volatilities are decimals per year.
+
+| Card | Meaning |
+|---|---|
+| `.model KIND key=value …` | the law of the underlying; exactly one |
+| `NAME QTY KIND key=value …` | a leg; a negative quantity is short |
+| `.asset NAME S0= sigma= q=0 w=1` | an asset of `.model basket` |
+| `.corr A B rho` | a correlation of two assets |
+| `.quote T K iv [weight]` | a quoted implied volatility |
+| `.calibrate heston`, `sabr beta=0.5` or `svi` | fit the quotes |
+| `.mc paths=65536 steps=64 seed=1` | Monte Carlo; paths are a multiple of 64 |
+| `.pde nx=800 nt=400` | the one-dimensional grid |
+| `.hedge n=12,52,252 cost=0 paths=4096` | the hedging experiment; cost is a fraction of the value traded |
+
+### Models
+
+| Kind | Parameters | Prices from |
+|---|---|---|
+| `gbm` | `S0 r q sigma` | closed form, PDE, Monte Carlo |
+| `cev` | `S0 r q sigma beta` | PDE, Monte Carlo |
+| `heston` | `S0 r q v0 kappa theta xi rho` | Fourier integral, PDE, Monte Carlo |
+| `sabr` | `S0 r q alpha beta rho nu` | Hagan's expansion, Monte Carlo |
+| `merton` | `S0 r q sigma lambda muJ sigmaJ` | Fourier integral, Monte Carlo |
+| `kou` | `S0 r q sigma lambda p eta1 eta2` | Fourier integral, Monte Carlo |
+| `vasicek`, `cir` | `r0 kappa theta sigma` | closed form, Monte Carlo |
+| `hullwhite` | `r0 kappa sigma` | closed form, Monte Carlo |
+| `basket` | `r`, with `.asset` and `.corr` | closed form for `exchange`, Monte Carlo |
+
+`S0` defaults to 100, `r` and `q` to 0. `cev` scales its volatility so that `sigma` is the lognormal volatility at `S0`.
+
+### Legs
+
+| Kind | Needs | Also takes |
+|---|---|---|
+| `call`, `put` | `K T` | `ex=american`, `ex=bermudan dates=12`, `barrier=up-out\|up-in\|down-out\|down-in B= rebate=0` |
+| `digital-call`, `digital-put`, `forward` | `K T` | |
+| `asian-call`, `asian-put` | `K T` | `obs=12`, `avg=arith\|geom` |
+| `lookback-call`, `lookback-put` | `T` | `K`; without it the strike floats |
+| `basket-call`, `basket-put`, `bestof-call`, `worstof-call` | `K T` | |
+| `exchange` | `T` | the first asset for the second |
+| `zcb` | `T` | |
+| `bond-call`, `bond-put` | `K T tau` | `tau` is the bond's life after `T` |
+
+Spreads and straddles are several legs. What an engine cannot price is refused by name; nothing is quietly approximated.
+
+### Greeks
+
+Vega, Vanna and Volga are per 1.00 of volatility, Theta is per year, Rho per 1.00 of rate. Under Heston, Vega is the derivative by √v0. For a bond, Rho and Gamma are the first and second derivatives by today's short rate.
+
+## The workbench
+
+- **Drag a strike or barrier**, or focus it with Tab and press ← → (Shift for larger steps). Only that number in the deck changes.
+- **Hover or arrow-key** over a curve or surface for the values there. Drag a 3D surface to turn it, or hold Shift with the arrow keys.
+- **⌘↵ / Ctrl↵** runs the deck. **SHARE** puts the whole deck in the link; nothing is uploaded. **CSV** saves the table.
+- Results that belong to the previous deck are dimmed until the new ones arrive.
+
+## How it computes
+
+`sel/stochastic.sel` states each law once. `src/live.py` has `sel2metal` differentiate and compile it into `viewer/stochastic.sel.mjs`, `viewer/stochastic.wgsl.mjs` and `src/_stochastic_gen.py`, which are committed. After editing the `.sel`:
+
+```sh
+SEL2METAL=path/to/sel2metal .venv/bin/python src/live.py
+```
+
+- **PDE.** Crank–Nicolson in ln S with four backward-Euler half-steps after every kink. Early exercise is solved by policy iteration. Heston uses an alternating-direction scheme on (S, v).
+- **Monte Carlo.** Scrambled Sobol points, Brownian bridge, antithetic pairs and control variates. Heston's variance takes Andersen's quadratic-exponential step, so it is never negative. The Python and JavaScript engines draw the same numbers.
+- **WebGPU** draws the path cloud, its density, VaR and CVaR, in float32; the summary is taken in float64. Prices and Greeks in the table always come from the float64 engines. Without WebGPU, or under SABR, baskets and rates, the CPU draws the paths too, and the page says so.
+- **Calibration.** Several starts of bounded L-BFGS-B with the exact gradient, then a check for butterfly and calendar arbitrage.
+
+## Accuracy
+
+Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both engines:
+
+| Result | Tolerance |
+|---|---|
+| closed forms, Fourier integrals and their Greeks | 1e-7 relative |
+| one-dimensional PDE, American exercise | 5e-4 of the price, or 5e-4 if the price is under 1 |
+| Heston PDE | 1e-3, likewise |
+| Monte Carlo | the larger of 3 standard errors and 5e-4 of S0 |
+| American Monte Carlo | not above the price of the same contract with 50 exercise dates; at most 5e-3 below it, beyond 3 standard errors |
+
+## Limits
+
+- **± covers sampling only.** CEV, SABR, CIR and Heston paths also carry an error from the time step, which shrinks as `steps` grows. That is why the Monte Carlo tolerance has a second term.
+- **American Monte Carlo is a slightly low estimate**, because the fitted exercise rule is not quite the best one. The PDE is the better number wherever both appear.
+- **SABR's closed price is Hagan's expansion**, an approximation. Barriers, lookbacks and early exercise are refused under it.
+- **No PDE for jumps, SABR, short rates or baskets.** Early exercise of knock-ins, and rebates under jumps, are refused.
+- **Gamma, Vanna and Volga by Monte Carlo** are given under `gbm` only.
+- **The lookback formula** needs r ≠ q; otherwise the other engines answer.
+- **Speed.** A drag frame takes under 16 ms for closed-form decks. Decks that need a PDE for every frame are slower.
+- **Path reweighting** to given marginals (`reweight` in both engines) has no control on the page.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `sel/stochastic.sel` | every law, formula and payoff kernel |
+| `src/live.py` | generates the kernels |
+| `src/ofinance.py` | the reference engine, and a command line |
+| `src/run.py` | serves the workbench locally |
+| `viewer/finance.mjs`, `deck.mjs`, `special.mjs` | the browser engine |
+| `viewer/gpu.mjs`, `worker.mjs` | WebGPU paths; the background worker |
+| `viewer/app.mjs`, `plot.mjs`, `presets.mjs`, `index.html` | the page |
+| `tests/oracle.py` | the QuantLib decks and answers |

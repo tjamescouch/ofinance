@@ -1,0 +1,8 @@
+* Iron condor: sell the middle strikes, buy the wings. Drag a strike in PAYOFF & GREEKS.
+.model gbm S0=100 r=0.04 q=0.01 sigma=0.22
+WING_P   1 put  K=80  T=0.5
+SHORT_P -1 put  K=90  T=0.5
+SHORT_C -1 call K=110 T=0.5
+WING_C   1 call K=120 T=0.5
+.hedge n=12,52,252 cost=0
+.end

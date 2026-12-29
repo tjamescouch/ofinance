@@ -9,9 +9,9 @@ declarative contingent-claim payoff specification and exact symbolic sensitivity
 
 ## capabilities
 
-- express european calls and puts, vertical/butterfly/calendar spreads, straddles, digitals, asian arithmetic/geometric averages, up/down knock-in and knock-out barriers, lookbacks, and multi-asset rainbow/basket claims [not-implemented: greenfield spec]
-- compute exact pathwise automatic-differentiation sensitivities (`Delta = dV/dS0`, `Vega = dV/dsigma`, `Rho = dV/dr`, `Theta = -dV/dT`, plus heston `dV/dv0`, `dV/dxi`, `dV/drho`) in a single reverse-mode pass [not-implemented: greenfield spec]
-- compute unbiased `Gamma = d2V/dS0^2`, `Vanna = d2V/(dS0 dsigma)`, `Volga = d2V/dsigma^2`, and discontinuous digital/barrier greeks via hybrid pathwise + likelihood-ratio / malliavin weights [not-implemented: greenfield spec]
+- express european calls and puts, vertical/butterfly/calendar spreads, straddles, digitals, asian arithmetic/geometric averages, up/down knock-in and knock-out barriers, lookbacks, and multi-asset rainbow/basket claims [partial: barriers, lookbacks and early exercise are refused under sabr, as is early exercise of knock-ins]
+- compute exact pathwise automatic-differentiation sensitivities (`Delta = dV/dS0`, `Vega = dV/dsigma`, `Rho = dV/dr`, `Theta = -dV/dT`, plus heston `dV/dv0`, `dV/dxi`, `dV/drho`) in a single reverse-mode pass
+- compute unbiased `Gamma = d2V/dS0^2`, `Vanna = d2V/(dS0 dsigma)`, `Volga = d2V/dsigma^2`, and discontinuous digital/barrier greeks via hybrid pathwise + likelihood-ratio / malliavin weights [partial: second-order monte carlo greeks under gbm only]
 
 ## interfaces
 

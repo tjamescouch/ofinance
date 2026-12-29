@@ -1,0 +1,5 @@
+* Jumps with exponential tails, up with probability p and down otherwise.
+.model kou S0=100 r=0.03 q=0.0 sigma=0.16 lambda=1.0 p=0.35 eta1=20 eta2=12
+STRAD_C 1 call K=100 T=0.5
+STRAD_P 1 put  K=100 T=0.5
+.end

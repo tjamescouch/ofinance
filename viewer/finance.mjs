@@ -1,0 +1,1037 @@
+// The pricing engine in float64 JavaScript: closed forms, Fourier, PDEs, Monte Carlo, hedging and calibration.
+// The same engine as src/ofinance.py, on the same random numbers; every law and derivative comes from sel/stochastic.sel.
+import * as k from './stochastic.sel.mjs';
+import {ninv, ncdf} from './special.mjs';
+import {SOBOL} from './tables.mjs';
+import {Refused, RATES, VANILLA, DEFAULTS} from './deck.mjs';
+
+const {exp, log, sqrt, abs, max, min, PI} = Math;
+const zeros = n => new Float64Array(n);
+const phiOf = g => g.kind.endsWith('call') ? 1 : -1;
+export const NAMES = ['PV', 'Delta', 'Gamma', 'Vega', 'Theta', 'Rho', 'Vanna', 'Volga'];
+const greeks = o => { const g = {}; NAMES.forEach((n, i) => { g[n] = o[i]; }); g.Theta = -g.Theta; return g; };
+
+// --- closed forms and Fourier ---
+
+const RR = {    // Reiner and Rubinstein's table, by barrier, call?, K > B?
+  'down-in11': [1, 'C E'], 'down-in10': [1, 'A -B D E'], 'up-in11': [-1, 'A E'], 'up-in10': [-1, 'B -C D E'],
+  'down-in01': [1, 'B -C D E'], 'down-in00': [1, 'A E'], 'up-in01': [-1, 'A -B D E'], 'up-in00': [-1, 'C E'],
+  'down-out11': [1, 'A -C F'], 'down-out10': [1, 'B -D F'], 'up-out11': [-1, 'F'], 'up-out10': [-1, 'A -B C -D F'],
+  'down-out01': [1, 'A -B C -D F'], 'down-out00': [1, 'F'], 'up-out01': [-1, 'B -D F'], 'up-out00': [-1, 'A -C F'],
+};
+
+export function closed(m, g, assets, corr) {
+  const {kind} = m, what = g.kind, {T, K} = g;
+  if (g.ex !== 'european') return null;
+  if (RATES.has(kind)) return closedRates(m, g);
+  if (kind === 'basket') {
+    if (what !== 'exchange') return null;
+    const [a, b] = assets, o = k.margrabe(a.S0 * a.w, b.S0 * b.w, T, a.q, b.q, a.sigma, b.sigma, corr[0][1]);
+    return {PV: o[0], Delta: o[1] * a.w, Delta2: o[2] * b.w, Theta: -o[6]};
+  }
+  const {S0: S, r, q} = m;
+  if (what === 'forward') { const eq = exp(-q * T), er = exp(-r * T); return {PV: S * eq - K * er, Delta: eq, Gamma: 0, Vega: 0, Theta: q * S * eq - r * K * er, Rho: T * K * er, Vanna: 0, Volga: 0}; }
+  const phi = phiOf(g);
+  if (kind === 'gbm') {
+    const s = m.sigma;
+    if ('B' in g) {
+      const [eta, terms] = RR[g.barrier + +(phi > 0) + +(K > g.B)], c = [0, 0, 0, 0, 0, 0];
+      for (const t of terms.split(' ')) c['ABCDEF'.indexOf(t.at(-1))] = t[0] === '-' ? -1 : 1;
+      return greeks(k.rr(S, K, T, r, q, s, g.B, g.rebate ?? 0, phi, eta, ...c));
+    }
+    if (what.startsWith('digital')) return greeks(k.bs_digital(S, K, T, r, q, s, phi));
+    if (what.startsWith('asian')) return g.avg === 'geom' ? greeks(k.geo_asian(S, K, T, r, q, s, phi, g.obs)) : null;
+    if (what.startsWith('lookback')) return abs(r - q) < 1e-6 ? null : greeks(K ? k.look_fixed(S, K, T, r, q, s, phi) : k.look_float(S, T, r, q, s, phi));
+    return greeks(k.bs(S, K, T, r, q, s, phi));
+  }
+  if ('B' in g || !['call', 'put', 'digital-call', 'digital-put'].includes(what)) return null;
+  if (kind === 'sabr') return sabrPrice(m, g);
+  return ['heston', 'merton', 'kou'].includes(kind) ? fourier(m, g) : null;
+}
+
+function sabrPrice(m, g) {
+  const {S0: S, r, q} = m, {K, T} = g, phi = phiOf(g), f = exp((r - q) * T);
+  const [iv, , , , vF, vK, vT, vFF] = k.hagan(K, S * f, T, m.alpha, m.beta, m.rho, m.nu);
+  const [p, d, gm, ve, dT, rh, va, vo, dK] = k.bs(S, K, T, r, q, iv, phi);
+  if (g.kind.startsWith('digital')) return {PV: -phi * (dK + ve * vK), IV: iv};
+  const s1 = vF * f, s2 = vFF * f * f;
+  return {PV: p, Delta: d + ve * s1, Gamma: gm + 2 * va * s1 + vo * s1 * s1 + ve * s2, Vega: ve, Theta: -(dT + ve * (vT + vF * S * f * (r - q))),
+    Rho: rh + ve * vF * S * f * T, Vanna: va + vo * s1, Volga: vo, IV: iv};
+}
+
+const [GX, GW] = (() => {    // 16-point Gauss-Legendre by Newton's method
+  const n = 16, x = [], w = [];
+  for (let i = 0; i < n; i++) {
+    let z = Math.cos(PI * (i + 0.75) / (n + 0.5)), d = 1;
+    for (let it = 0; it < 50; it++) {
+      let a = 1, b = 0;
+      for (let j = 0; j < n; j++) [a, b] = [((2 * j + 1) * z * a - j * b) / (j + 1), a];
+      d = n * (z * a - b) / (z * z - 1);
+      const s = a / d; z -= s;
+      if (abs(s) < 1e-16) break;
+    }
+    x.push(-z); w.push(2 / ((1 - z * z) * d * d));
+  }
+  return [x, w];
+})();
+
+function quadrature(f, logM) {
+  let total = null, scale, lo = 0, hi = 1;
+  while (hi <= 65536) {
+    const cells = 1 + Math.trunc((hi - lo) * abs(logM) / 6), half = (hi - lo) / cells / 2;
+    let size = null;
+    for (let c = 0; c < cells; c++) for (let i = 0; i < 16; i++) {
+      const v = f(lo + half * (2 * c + 1 + GX[i])), w = half * GW[i];
+      total ??= zeros(v.length); scale ??= zeros(v.length); size ??= zeros(v.length);
+      for (let j = 0; j < v.length; j++) { total[j] += w * v[j]; size[j] += w * abs(v[j]); }
+    }
+    let done = hi > 4;
+    for (let j = 0; j < size.length; j++) { scale[j] = max(scale[j], abs(total[j])); if (!(size[j] <= 1e-15 * scale[j] + 1e-18)) done = false; }
+    if (done) break;
+    lo = hi; hi *= 2;
+  }
+  return total;
+}
+
+const lewisOf = (m, S, K, T) => m.kind === 'heston' ? u => k.heston_lewis(S, K, T, m.r, m.q, m.v0, m.kappa, m.theta, m.xi, m.rho, u)
+  : m.kind === 'merton' ? u => k.merton_lewis(S, K, T, m.r, m.q, m.sigma, m.lambda, m.muJ, m.sigmaJ, u)
+  : u => k.kou_lewis(S, K, T, m.r, m.q, m.sigma, m.lambda, m.p, m.eta1, m.eta2, u);
+
+function fourier(m, g) {
+  const {S0: S, r, q} = m, {K, T} = g, phi = phiOf(g), heston = m.kind === 'heston';
+  const o = quadrature(lewisOf(m, S, K, T), log(S / K) + (r - q) * T).map(v => -v), iK = -o[heston ? 12 : 8], eq = exp(-q * T), er = exp(-r * T);
+  if (g.kind.startsWith('digital')) return {PV: phi > 0 ? iK : er - iK};
+  if (phi > 0) { o[0] += S * eq; o[1] += eq; o[4] -= q * S * eq; } else { o[0] += K * er; o[4] -= r * K * er; o[5] -= T * K * er; }
+  const out = {...greeks(o), PITM: (phi > 0 ? iK : er - iK) / er};
+  if (heston) { const s = sqrt(m.v0); Object.assign(out, {Vega: 2 * s * o[3], Vanna: 2 * s * o[6], Volga: 4 * m.v0 * o[7] + 2 * o[3], d_v0: o[3], d_kappa: o[8], d_theta: o[9], d_xi: o[10], d_rho: o[11]}); }
+  return out;
+}
+
+function closedRates(m, g) {
+  const {kind, r0, kappa, sigma} = m, {T} = g;
+  const zcb = kind === 'hullwhite' ? t => { const p = exp(-r0 * t); return [p, -t * p, t * t * p, 0, -r0 * p]; } : t => (kind === 'vasicek' ? k.vasicek_zcb : k.cir_zcb)(r0, kappa, m.theta, sigma, t);
+  const p = zcb(T);
+  if (g.kind === 'zcb') return {PV: p[0], Rho: p[1], Gamma: p[2], Vega: p[3], Theta: -p[4]};
+  if (kind === 'cir') return null;
+  const u = zcb(T + g.tau), o = k.bond_option(p[0], u[0], g.K, kappa, sigma, T, g.tau, phiOf(g));
+  return {PV: o[0], Rho: o[1] * p[1] + o[2] * u[1], Vega: o[1] * p[3] + o[2] * u[3] + o[3]};
+}
+
+// --- implied volatility ---
+
+export function impliedVol(price, S, K, T, r, q, phi) {
+  const F = S * exp((r - q) * T), D = exp(-r * T), lo = D * max(phi * (F - K), 0), hi = D * (phi > 0 ? F : K);
+  if (!(lo < price && price < hi)) throw new Refused(`no implied volatility: the price ${price} is outside (${lo}, ${hi})`);
+  const side = K >= F ? 1 : -1, target = side !== phi ? price - D * phi * (F - K) : price;
+  let s = max(sqrt(2 * abs(log(F / K)) / T), 2.5 * target / (D * sqrt(F * K * T))), a = 1e-6, b = 1e3;
+  for (let i = 0; i < 80; i++) {
+    const [p, ve, vo] = k.bs_pv(S, K, T, r, q, s, side);
+    if (p > target) b = s; else a = s;
+    let next = -1;
+    if (p > 0 && ve > 0) { const f1 = ve / p, step = log(p / target) / f1; next = s - step / max(0.5, 1 - 0.5 * step * (vo / ve - f1)); }
+    if (abs(next - s) < 1e-14 * s) return next;
+    if (!(a < next && next < b)) next = sqrt(a * b);
+    s = next;
+  }
+  return s;
+}
+
+// --- finite differences, one space dimension ---
+
+const cw = [];    // scratch for the tridiagonal solves
+function tri(l, d, u, b, x = zeros(b.length)) {
+  const n = b.length, c = (cw[0]?.length >= n ? cw : [zeros(n)])[0]; cw[0] = c;
+  let w = d[0]; x[0] = b[0] / w;
+  for (let i = 1; i < n; i++) { c[i - 1] = u[i - 1] / w; w = d[i] - l[i] * c[i - 1]; x[i] = (b[i] - l[i] * x[i - 1]) / w; }
+  for (let i = n - 2; i >= 0; i--) x[i] -= c[i] * x[i + 1];
+  return x;
+}
+const coefs = (m, x) => m.kind === 'cev' ? k.logx_cev(exp(x), m.r, m.q, m.sigma, m.beta, m.S0) : k.logx_gbm(exp(x), m.r, m.q, m.sigma);
+
+function meanPayoff(g, x, h) {
+  const phi = phiOf(g), lk = log(g.K), lo = x - h / 2, hi = x + h / 2;
+  if (g.kind === 'forward') return (exp(hi) - exp(lo)) / h - g.K;
+  const a = phi > 0 ? max(lo, lk) : min(lo, lk), b = phi > 0 ? max(hi, lk) : min(hi, lk);
+  return g.kind.startsWith('digital') ? (b - a) / h : phi * (exp(b) - exp(a) - g.K * (b - a)) / h;
+}
+
+// The value or a derivative at x0 of the cubic through the four nodes around it.
+export function at(x, v, x0, h, d) {
+  const i = min(max(Math.trunc((x0 - x[0]) / h + 1e-9) - 1, 0), x.length - 4), s = (x0 - x[i]) / h, j = i + Math.round(s);
+  if (d === 2 && i >= 1 && abs(s - Math.round(s)) < 1e-6 && j < x.length - 1) return (v[j + 1] - 2 * v[j] + v[j - 1]) / (h * h);
+  const [a, b, c, e] = [v[i], v[i + 1], v[i + 2], v[i + 3]], c1 = (-11 * a + 18 * b - 9 * c + 2 * e) / 6, c2 = (2 * a - 5 * b + 4 * c - e) / 2, c3 = (-a + 3 * b - 3 * c + e) / 6;
+  return d === 0 ? a + s * (c1 + s * (c2 + s * c3)) : d === 1 ? (c1 + s * (2 * c2 + 3 * s * c3)) / h : (2 * c2 + 6 * s * c3) / (h * h);
+}
+
+export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
+  if (leg.barrier?.endsWith('in')) {
+    const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
+    const out = pde1d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nt), van = pde1d(m, plain, nx, nt), g = {};
+    for (const n of ['PV', 'Delta', 'Gamma', 'Vega', 'Rho', 'Theta']) g[n] = van[n] - out[n];
+    return g;
+  }
+  const {r, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg), n = nx;
+  let wide = 6.5 * m.sigma * sqrt(T) + abs(m.r - m.q) * T;
+  if (m.kind === 'cev') wide *= 1.6;
+  let lo = min(x0, log(K)) - wide, hi = max(x0, log(K)) + wide;
+  const upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', rebate = leg.rebate ?? 0;
+  if (upB) hi = log(leg.B); if (dnB) lo = log(leg.B);
+  const h = (hi - lo) / n, g = exp(h);
+  if (!upB && !dnB) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
+  const x = Float64Array.from({length: n + 1}, (_, i) => lo + h * i), S = x.map(exp), N = n - 1;
+  const ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
+  for (let i = 0; i < N; i++) {
+    const [mu, mus, mur, a, as] = coefs(m, x[i + 1]), h2 = h * h, set = (o, l, d, u) => { o[0][i] = l; o[1][i] = d; o[2][i] = u; };
+    set(ops[0], a / h2 - mu / (2 * h), -2 * a / h2 - r, a / h2 + mu / (2 * h));
+    set(ops[1], as / h2 - mus / (2 * h), -2 * as / h2, as / h2 + mus / (2 * h));
+    set(ops[2], -mur / (2 * h), -1, mur / (2 * h));
+  }
+  for (const [l, d, u, b] of ops) {    // V is linear in S past the ends, or given at a barrier
+    if (upB) b[N - 1] = u[N - 1] * rebate; else { d[N - 1] += u[N - 1] * (1 + g); l[N - 1] -= u[N - 1] * g; }
+    if (dnB) b[0] = l[0] * rebate; else { d[0] += l[0] * (1 + 1 / g); u[0] -= l[0] / g; }
+    l[0] = u[N - 1] = 0;
+  }
+  const [A, ...dA] = ops, addTimes = (out, o, v, w, withB = true) => {
+    for (let i = 0; i < N; i++) out[i] += w * (o[1][i] * v[i] + (withB ? o[3][i] : 0) + (i ? o[0][i] * v[i - 1] : 0) + (i < N - 1 ? o[2][i] * v[i + 1] : 0));
+  };
+  let V = Float64Array.from({length: N}, (_, i) => meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0)), tang = [zeros(N), zeros(N)];
+  const intr = Float64Array.from({length: N}, (_, i) => phi * (S[i + 1] - K)), american = leg.ex === 'american';
+  const stops = leg.ex !== 'bermudan' ? [T] : Array.from({length: leg.dates}, (_, i) => T * (i + 1) / leg.dates), steps = [];
+  let last = 0;
+  for (const s of [...new Set([...stops.map(v => T - v).filter(v => v !== 0), T])].sort((a, b) => a - b)) {
+    const j = max(4, Math.round(nt * (s - last) / T)), dt = (s - last) / j;
+    for (let i = 0; i < 4; i++) steps.push([dt / 2, 1, false]);
+    for (let i = 0; i < j - 2; i++) steps.push([dt, 0.5, false]);
+    steps.at(-1)[2] = s < T - 1e-12; last = s;
+  }
+  const keep = [[0, V]], boundary = [], l = zeros(N), d = zeros(N), u = zeros(N), L = zeros(N), Di = zeros(N), U = zeros(N), R = zeros(N), act = new Uint8Array(N);
+  let tau = 0;
+  for (const [dt, th, exercise] of steps) {
+    const old = V, rhs = V.slice(), w = dt * th;
+    if (th < 1) addTimes(rhs, A, V, dt * (1 - th));
+    for (let i = 0; i < N; i++) { rhs[i] += w * A[3][i]; l[i] = -w * A[0][i]; d[i] = 1 - w * A[1][i]; u[i] = -w * A[2][i]; }
+    if (!american) V = tri(l, d, u, rhs);
+    else {
+      for (let i = 0; i < N; i++) act[i] = +(old[i] <= intr[i]);
+      for (let it = 0; it < 60; it++) {    // policy iteration: guess where it is exercised, solve, correct the guess
+        for (let i = 0; i < N; i++) if (act[i]) { L[i] = U[i] = 0; Di[i] = 1; R[i] = intr[i]; } else { L[i] = l[i]; U[i] = u[i]; Di[i] = d[i]; R[i] = rhs[i]; }
+        V = tri(L, Di, U, R);
+        let same = true;
+        for (let i = 0; i < N; i++) {
+          const res = d[i] * V[i] - rhs[i] + (i ? l[i] * V[i - 1] : 0) + (i < N - 1 ? u[i] * V[i + 1] : 0), a = +(act[i] ? res >= -1e-12 : V[i] < intr[i] - 1e-13);
+          if (a !== act[i]) { act[i] = a; same = false; }
+        }
+        if (same) break;
+      }
+      for (let i = 0; i < N; i++) V[i] = max(V[i], intr[i]);
+    }
+    tang = dA.map((D, j) => {
+      const t = tang[j].slice();
+      addTimes(t, D, V, w);
+      if (th < 1) { addTimes(t, A, tang[j], dt * (1 - th), false); addTimes(t, D, old, dt * (1 - th)); }
+      if (!american) return tri(l, d, u, t);
+      for (let i = 0; i < N; i++) if (act[i]) t[i] = 0;
+      return tri(L, Di, U, t);
+    });
+    tau += dt;
+    if (exercise) for (let i = 0; i < N; i++) if (intr[i] > V[i]) { V[i] = intr[i]; tang[0][i] = tang[1][i] = 0; }
+    if (american) { const i = phi < 0 ? act.lastIndexOf(1) : act.indexOf(1); if (i >= 0) boundary.push([T - tau, S[i + 1]]); }
+    if (surface) keep.push([tau, V]);
+  }
+  const full = (v, end) => { const o = zeros(n + 1); o.set(v, 1); o[0] = dnB ? end : v[0] * (1 + 1 / g) - v[1] / g; o[n] = upB ? end : v[N - 1] * (1 + g) - v[N - 2] * g; return o; };
+  const W = full(V, rebate), [vs, vr] = tang.map(t => full(t, 0));
+  const read = s => {
+    const y = log(s), [p, px, pxx] = [0, 1, 2].map(e => at(x, W, y, h, e)), [mu, , , a] = coefs(m, y);
+    const o = {PV: p, Delta: px / s, Gamma: (pxx - px) / (s * s), Vega: at(x, vs, y, h, 0), Rho: at(x, vr, y, h, 0), Theta: -(a * pxx + mu * px - r * p)};
+    if (american && phi * (s - K) >= p - 1e-10) o.Theta = 0;
+    return o;
+  };
+  const out = {...read(S0)};
+  if (surface) Object.assign(out, {x, h, read, t: keep.map(e => T - e[0]), V: keep.map(e => full(e[1], rebate))});
+  if (boundary.length) out.boundary = boundary.reverse();
+  return out;
+}
+
+// --- finite differences, Heston. Arrays are [x index * (nv + 1) + v index]. ---
+
+export function pde2d(m, leg, nx = 440, nv = 80, nt = 100) {
+  if (leg.barrier?.endsWith('in')) {
+    const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
+    const van = pde2d(m, plain, nx, nv, nt), out = pde2d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nv, nt);
+    return Object.fromEntries(['PV', 'Delta', 'Gamma', 'Vega'].map(n => [n, van[n] - out[n]]));
+  }
+  const {r, q, S0, v0, kappa, theta, xi, rho} = m, {T, K} = leg, x0 = log(S0), vbar = max(v0, theta), M = nv + 1, N = nx - 1, phi = phiOf(leg);
+  const wide = 5 * sqrt(vbar * T) + 1.5 * xi * T * sqrt(vbar) + 0.1, upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', reb = leg.rebate ?? 0;
+  let lo = dnB ? log(leg.B) : min(x0, log(K)) - wide; const hi = upB ? log(leg.B) : max(x0, log(K)) + wide, h = (hi - lo) / nx, g = exp(h);
+  if (!upB && !dnB) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
+  const x = Float64Array.from({length: nx + 1}, (_, i) => lo + h * i), tm = min(T, 1 / kappa);
+  const vmax = vbar + 9 * xi * sqrt(vbar * tm) + 4 * xi * xi * tm, c = v0 / 2, zm = Math.asinh(vmax / c), z0 = Math.asinh(v0 / c), j0 = Math.round(z0 / (zm / nv));
+  const v = Float64Array.from({length: M}, (_, j) => c * Math.sinh(zm * j / nv * z0 / (zm * j0 / nv)));
+  const l1 = zeros(M), d1 = zeros(M), u1 = zeros(M), l2 = zeros(M), d2 = zeros(M), u2 = zeros(M), dl = zeros(M), dd = zeros(M), du = zeros(M);
+  for (let j = 0; j < M; j++) {
+    const [mu, , , a] = k.logx_gbm(1, r, q, sqrt(max(v[j], 1e-14)));
+    l1[j] = a / (h * h) - mu / (2 * h); d1[j] = -2 * a / (h * h) - r / 2; u1[j] = a / (h * h) + mu / (2 * h);
+    const [mv, av] = k.var_gen(v[j], kappa, theta, xi), hm = v[j] - v[j - 1], hp = v[j + 1] - v[j];
+    if (j === 0) { d2[j] = -mv / hp - r / 2; u2[j] = mv / hp; } else if (j === nv) { l2[j] = -mv / hm; d2[j] = mv / hm - r / 2; } else {
+      dl[j] = -hp / (hm * (hm + hp)); dd[j] = (hp - hm) / (hm * hp); du[j] = hm / (hp * (hm + hp));
+      l2[j] = 2 * av / (hm * (hm + hp)) + mv * dl[j]; d2[j] = -2 * av / (hm * hp) + mv * dd[j] - r / 2; u2[j] = 2 * av / (hp * (hm + hp)) + mv * du[j];
+      if (l2[j] < 0 && v[j] > theta) { l2[j] = 2 * av / (hm * (hm + hp)) - mv / hm; d2[j] = -2 * av / (hm * hp) + mv / hm - r / 2; u2[j] = 2 * av / (hp * (hm + hp)); }
+    }
+  }
+  const size = N * M, top = (V, j) => upB ? reb : V[(N - 1) * M + j] * (1 + g) - V[(N - 2) * M + j] * g, bot = (V, j) => dnB ? reb : V[j] * (1 + 1 / g) - V[M + j] / g;
+  const cell = (V, i, j) => i < 0 ? bot(V, j) : i >= N ? top(V, j) : V[i * M + j];
+  const F0 = V => {
+    const o = zeros(size), Vx = zeros(M);
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < M; j++) Vx[j] = (cell(V, i + 1, j) - cell(V, i - 1, j)) / (2 * h);
+      for (let j = 1; j < nv; j++) o[i * M + j] = rho * xi * v[j] * (dl[j] * Vx[j - 1] + dd[j] * Vx[j] + du[j] * Vx[j + 1]);
+    }
+    return o;
+  };
+  const F1 = V => { const o = zeros(size); for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) o[i * M + j] = d1[j] * V[i * M + j] + l1[j] * cell(V, i - 1, j) + u1[j] * cell(V, i + 1, j); return o; };
+  const F2 = V => { const o = zeros(size); for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) { const p = i * M + j; o[p] = d2[j] * V[p] + (j ? l2[j] * V[p - 1] : 0) + (j < nv ? u2[j] * V[p + 1] : 0); } return o; };
+  const cp = zeros(size), den = zeros(M);
+  const solve1 = (R, w) => {    // along x, every v at once
+    const X = zeros(size);
+    for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
+      const p = i * M + j; let l = -w * l1[j], d = 1 - w * d1[j], u = -w * u1[j], b = R[p];
+      if (i === N - 1) { if (upB) b -= u * reb; else { d += u * (1 + g); l -= u * g; } u = 0; }
+      if (i === 0) { if (dnB) b -= l * reb; else { d += l * (1 + 1 / g); u -= l / g; } den[j] = d; X[p] = b / d; } else { den[j] = d - l * cp[p - M]; X[p] = (b - l * X[p - M]) / den[j]; }
+      cp[p] = u / den[j];
+    }
+    for (let p = size - M - 1; p >= 0; p--) X[p] -= cp[p] * X[p + M];
+    return X;
+  };
+  const solve2 = (R, w) => {
+    const X = zeros(size), c2 = zeros(M), wd = zeros(M);
+    for (let j = 0; j < M; j++) { wd[j] = 1 - w * d2[j] + (j ? w * l2[j] * c2[j - 1] : 0); c2[j] = -w * u2[j] / wd[j]; }
+    for (let i = 0; i < N; i++) {
+      const o = i * M;
+      for (let j = 0; j < M; j++) X[o + j] = (R[o + j] + (j ? w * l2[j] * X[o + j - 1] : 0)) / wd[j];
+      for (let j = nv - 1; j >= 0; j--) X[o + j] -= c2[j] * X[o + j + 1];
+    }
+    return X;
+  };
+  let V = zeros(size);
+  for (let i = 0; i < N; i++) V.fill(meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0), i * M, (i + 1) * M);
+  if (leg.ex === 'bermudan') nt = Math.ceil(nt / leg.dates) * leg.dates;
+  const dt = T / nt, th = 0.5 + sqrt(3) / 6;
+  for (let s = 0; s < nt; s++) {
+    if (s < 2) for (let e = 0; e < 2; e++) { const f0 = F0(V); V = solve2(solve1(V.map((a, p) => a + dt / 2 * f0[p]), dt / 2), dt / 2); }
+    else {
+      const w = th * dt, f0 = F0(V), f1 = F1(V), f2 = F2(V), y0 = zeros(size), R = zeros(size);
+      for (let p = 0; p < size; p++) { y0[p] = V[p] + dt * (f0[p] + f1[p] + f2[p]); R[p] = y0[p] - w * f1[p]; }
+      const y1 = solve1(R, w); for (let p = 0; p < size; p++) R[p] = y1[p] - w * f2[p];
+      const y2 = solve2(R, w), g0 = F0(y2), g1 = F1(y2), g2 = F2(y2);
+      for (let p = 0; p < size; p++) R[p] = y0[p] + dt / 2 * (g0[p] + g1[p] + g2[p] - f0[p] - f1[p] - f2[p]) - w * g1[p];
+      const z1 = solve1(R, w); for (let p = 0; p < size; p++) R[p] = z1[p] - w * g2[p];
+      V = solve2(R, w);
+    }
+    if (leg.ex === 'american' || (leg.ex === 'bermudan' && (s + 1) % (nt / leg.dates) === 0 && s + 1 < nt))
+      for (let i = 0; i < N; i++) { const e = phi * (exp(x[i + 1]) - K); for (let j = 0; j < M; j++) if (V[i * M + j] < e) V[i * M + j] = e; }
+  }
+  const row = [-1, 0, 1].map(e => Float64Array.from({length: nx + 1}, (_, i) => cell(V, i - 1, j0 + e)));
+  const read = s => {
+    const y = log(s), [p, px, pxx] = [0, 1, 2].map(e => at(x, row[1], y, h, e));
+    return {PV: p, Delta: px / s, Gamma: (pxx - px) / (s * s), Vega: 2 * sqrt(v0) * (dl[j0] * at(x, row[0], y, h, 0) + dd[j0] * p + du[j0] * at(x, row[2], y, h, 0))};
+  };
+  return {...read(S0), read};
+}
+
+export function pde(m, g, o = DEFAULTS.pde, surface = false) {
+  if (!VANILLA.has(g.kind)) return null;
+  if (m.kind === 'gbm' || m.kind === 'cev') return pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), surface);
+  return m.kind === 'heston' && g.kind !== 'forward' ? pde2d(m, g) : null;
+}
+
+// --- the forward equation ---
+
+const bern = y => abs(y) < 1e-8 ? 1 - y / 2 : y / Math.expm1(y);
+function changCooper(muHalf, aHalf, a, h, hw) {
+  const n = hw.length, lo = zeros(n), di = zeros(n), up = zeros(n);
+  for (let i = 0; i < n - 1; i++) {
+    const hi = h.length ? h[i] : h, pe = min(500, max(-500, muHalf[i] * hi / max(aHalf[i], 1e-300))), R = a[i] / hi * bern(-pe), L = a[i + 1] / hi * bern(pe);
+    di[i] -= R / hw[i]; up[i] += L / hw[i]; di[i + 1] -= L / hw[i + 1]; lo[i + 1] += R / hw[i + 1];
+  }
+  return [lo, di, up];
+}
+
+export function fokkerPlanck(m, T, nx = 400, nt = 0) {
+  if (m.kind === 'heston') return fokkerPlanckHeston(m, T);
+  let lo, hi, x0, gen;
+  const cir = m.kind === 'cir', rate = cir || m.kind === 'vasicek', isLog = m.kind === 'gbm' || m.kind === 'cev';
+  if (rate) {
+    const s = m.sigma * (cir ? sqrt(max(m.r0, m.theta)) : 1), sd = s * sqrt((1 - exp(-2 * m.kappa * T)) / (2 * m.kappa));
+    lo = min(m.r0, m.theta) - 8 * sd; hi = max(m.r0, m.theta) + 8 * sd; x0 = m.r0;
+    if (cir) { lo = 0; hi += 4 * sd; }
+    gen = y => { const [a, b] = k.var_gen(y, m.kappa, m.theta, m.sigma); return [a, cir ? b : 0.5 * m.sigma ** 2]; };
+  } else if (isLog) {
+    const sd = m.sigma * sqrt(T); x0 = log(m.S0); lo = x0 - 8 * sd - abs(m.r - m.q) * T; hi = x0 + 8 * sd + abs(m.r - m.q) * T;
+    if (m.kind === 'cev') lo -= 6 * sd;
+    gen = y => { const o = coefs(m, y); return [o[0], o[3]]; };
+  } else throw new Refused(`no forward equation for ${m.kind}`);
+  const h = (hi - lo) / nx;
+  if (!cir) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
+  const n = cir ? nx : nx + 1, x = Float64Array.from({length: nx + 1}, (_, i) => lo + h * (i + (cir ? 0.5 : 0)));
+  const mid = Array.from({length: nx}, (_, i) => gen((x[i] + x[i + 1]) / 2)), [l, d, u] = changCooper(mid.map(e => e[0]), mid.map(e => e[1]), Array.from(x, y => gen(y)[1]), h, zeros(nx + 1).fill(h));
+  let p = zeros(nx + 1), mass = 0, low = 0;
+  const i = min(Math.trunc((x0 - x[0]) / h + 1e-9), nx - 1), f = (x0 - x[i]) / h;
+  p[i] = (1 - f) / h; p[i + 1] = f / h;
+  nt = max(Math.trunc(nt), Math.ceil(T * -Math.min(...d) / 2), 100);
+  const dt = T / nt, rows = [], every = max(1, Math.trunc(nt / 64)), im = v => v.map(a => -dt / 2 * a), L = im(l), D = im(d).map(a => 1 + a), U = im(u);
+  for (let s = 0; s < nt; s++) {
+    if (s < 2) p = tri(L, D, U, tri(L, D, U, p));
+    else p = tri(L, D, U, p.map((a, j) => a - (D[j] - 1) * a - (j ? L[j] * p[j - 1] : 0) - (j < nx ? U[j] * p[j + 1] : 0)));
+    let sum = 0; for (const a of p) { sum += a; low = min(low, a); } mass = max(mass, abs(sum * h - 1));
+    if (s % every === every - 1 || s === nt - 1) rows.push([(s + 1) * dt, p]);
+  }
+  return {x, p, h, log: isLog, mass_error: mass, lowest: low, rows};
+}
+
+export function fokkerPlanckHeston(m, T, ny = 300, nv = 160, nt = 600) {
+  const {kappa, theta, xi, rho, v0} = m, vbar = max(v0, theta), tm = min(T, 1 / kappa), vmax = vbar + 8 * xi * sqrt(vbar * tm) + 3 * xi * xi * tm;
+  const edge = Float64Array.from({length: nv + 1}, (_, i) => vmax * (i / nv) ** 3), v = zeros(nv).map((_, j) => (edge[j] + edge[j + 1]) / 2), hw = zeros(nv).map((_, j) => edge[j + 1] - edge[j]);
+  const y0 = -rho / xi * v0, wide = 7 * sqrt(vbar * T) + 1.2 * xi * T * sqrt(vbar) + 0.05, mid = y0 - 0.5 * theta * T - rho / xi * (theta - v0) * (1 - exp(-kappa * T));
+  const lo = min(y0, mid) - wide - abs(rho) / xi * vbar, hi = max(y0, mid) + wide + abs(rho) / xi * vbar, h = (hi - lo) / ny, y = i => lo + h * (i + 0.5);
+  const ve = Array.from({length: nv - 1}, (_, j) => k.var_gen(edge[j + 1], kappa, theta, xi)), A2 = changCooper(ve.map(e => e[0]), ve.map(e => e[1]), Array.from(v, a => k.var_gen(a, kappa, theta, xi)[1]), zeros(nv - 1).map((_, j) => v[j + 1] - v[j]), hw);
+  const A1 = Array.from(v, a => { const [mu, b] = k.fp_heston(a, kappa, theta, xi, rho); return changCooper(zeros(ny - 1).fill(mu), zeros(ny - 1).fill(b), zeros(ny).fill(b), h, zeros(ny).fill(h)); });
+  let P = zeros(nv * ny), mass = 0, low = 0;
+  const j = v.findIndex(a => a >= v0) - 1, i = Math.trunc((y0 - y(0)) / h), fj = (v0 - v[j]) / (v[j + 1] - v[j]), fi = (y0 - y(i)) / h;
+  for (const [a, wa] of [[j, 1 - fj], [j + 1, fj]]) for (const [b, wb] of [[i, 1 - fi], [i + 1, fi]]) P[a * ny + b] = wa * wb / (hw[a] * h);
+  const dt = T / nt, factor = ([l, d, u], w) => { const n = l.length, c = zeros(n), e = zeros(n); for (let s = 0; s < n; s++) { e[s] = 1 / (1 - w * d[s] + (s ? w * l[s] * c[s - 1] : 0)); c[s] = -w * u[s] * e[s]; } return {l: l.map(a => w * a), c, e}; };
+  const f2 = [factor(A2, dt / 2), factor(A2, dt)], f1 = A1.map(a => factor(a, dt));
+  const inV = ({l, c, e}) => {
+    for (let a = 0; a < nv; a++) for (let b = 0; b < ny; b++) { const p = a * ny + b; P[p] = (P[p] + (a ? l[a] * P[p - ny] : 0)) * e[a]; }
+    for (let a = nv - 2; a >= 0; a--) for (let b = 0; b < ny; b++) P[a * ny + b] -= c[a] * P[(a + 1) * ny + b];
+  };
+  const inY = () => { for (let a = 0; a < nv; a++) { const {l, c, e} = f1[a], o = a * ny; for (let b = 0; b < ny; b++) P[o + b] = (P[o + b] + (b ? l[b] * P[o + b - 1] : 0)) * e[b]; for (let b = ny - 2; b >= 0; b--) P[o + b] -= c[b] * P[o + b + 1]; } };
+  for (let s = 0; s < nt; s++) {
+    inV(f2[0]); inY(); inV(f2[0]);
+    let sum = 0; for (let a = 0; a < nv; a++) for (let b = 0; b < ny; b++) { const c = P[a * ny + b]; sum += c * hw[a]; low = min(low, c); }
+    mass = max(mass, abs(sum * h - 1));
+  }
+  const xs = lo - abs(rho) / xi * vmax + log(m.S0) + (m.r - m.q) * T, n = ny + Math.trunc(2 * abs(rho) / xi * vmax / h) + 3, p = zeros(n);
+  for (let a = 0; a < nv; a++) for (let b = 0; b < ny; b++) { const s = (y(b) + rho / xi * v[a] - (lo - abs(rho) / xi * vmax)) / h, i0 = Math.floor(s), f = s - i0, c = P[a * ny + b] * hw[a]; p[i0] += c * (1 - f); p[i0 + 1] += c * f; }
+  return {x: Float64Array.from({length: n}, (_, s) => xs + h * s), p, h, log: true, mass_error: mass, lowest: low, rows: []};
+}
+
+// --- random numbers: scrambled Sobol sets, antithetic halves, Brownian bridge ---
+
+export const REPS = 32;
+const mix = h => { h ^= h >>> 16; h = Math.imul(h, 0x85EBCA6B); h ^= h >>> 13; h = Math.imul(h, 0xC2B2AE35); return (h ^ h >>> 16) >>> 0; };
+export const hash3 = (a, b, c) => mix(Math.imul(mix(mix(a + 0x9E3779B9 | 0) ^ b), 5) + 0xE6546B64 ^ c);
+const reverse = x => { x = x >>> 1 & 0x55555555 | (x & 0x55555555) << 1; x = x >>> 2 & 0x33333333 | (x & 0x33333333) << 2; x = x >>> 4 & 0x0F0F0F0F | (x & 0x0F0F0F0F) << 4; x = x >>> 8 & 0x00FF00FF | (x & 0x00FF00FF) << 8; return (x >>> 16 | x << 16) >>> 0; };
+const owen = (x, seed) => { x = reverse(x) + seed | 0; x ^= Math.imul(x, 0x6C50B47C); x ^= Math.imul(x, 0xB82F1E52); x ^= Math.imul(x, 0xC7AFE638); x ^= Math.imul(x, 0x8D22F6E6); return reverse(x); };
+
+export class Draws {
+  constructor(paths, seed) { this.N = paths; this.half = paths / (2 * REPS); this.seed = Math.trunc(seed); }
+  fill(dim, f) {
+    const {N, half} = this, out = zeros(N), base = new Uint32Array(half);
+    if (dim < 64) for (let j = 0; j < half; j++) { let x = 0; for (let b = 0; j >> b; b++) if (j >> b & 1) x ^= SOBOL[dim * 32 + b]; base[j] = x; }
+    for (let rep = 0; rep < REPS; rep++) {
+      const key = hash3(this.seed, rep, dim);
+      for (let j = 0, p = rep * 2 * half; j < half; j++, p++) { const u = ((dim < 64 ? owen(base[j], key) : hash3(key, j, dim)) + 0.5) / 4294967296; out[p] = f(u); out[p + half] = f(1 - u); }
+    }
+    return out;
+  }
+  uniform(dim) { return this.fill(dim, u => u); }
+  normal(dim) { return this.fill(dim, ninv); }
+}
+
+export function bridge(n) {    // [index, left, right]: the end first, then midpoints, breadth first
+  const out = [[n, 0, -1]], queue = [[0, n]];
+  for (let s = 0; s < queue.length; s++) { const [a, b] = queue[s]; if (b - a > 1) { const c = (a + b) >> 1; out.push([c, a, b]); queue.push([a, c], [c, b]); } }
+  return out;
+}
+function brownian(dr, t, factors) {
+  const n = t.length - 1, order = bridge(n);
+  return Array.from({length: factors}, (_, f) => {
+    const W = [zeros(dr.N)];
+    order.forEach(([c, a, b], lev) => {
+      const g = dr.normal(lev * factors + f), o = zeros(dr.N);
+      if (b < 0) { const s = sqrt(t[c] - t[a]); for (let p = 0; p < dr.N; p++) o[p] = s * g[p]; }
+      else { const w = (t[c] - t[a]) / (t[b] - t[a]), s = sqrt((t[c] - t[a]) * (1 - w)), A = W[a], B = W[b]; for (let p = 0; p < dr.N; p++) o[p] = (1 - w) * A[p] + w * B[p] + s * g[p]; }
+      W[c] = o;
+    });
+    for (let i = n; i > 0; i--) { const s = 1 / sqrt(t[i] - t[i - 1]), A = W[i - 1], B = W[i]; for (let p = 0; p < dr.N; p++) B[p] = (B[p] - A[p]) * s; }
+    return W.slice(1);
+  });
+}
+
+// --- Monte Carlo ---
+
+export function grid(m, legs, steps, fine = false) {
+  const T = max(...legs.map(g => g.T)), t = [0];
+  for (const g of legs) {
+    t.push(g.T);
+    if (g.kind.startsWith('asian')) for (let i = 1; i <= g.obs; i++) t.push(g.T * i / g.obs);
+    if ((m.kind === 'merton' || m.kind === 'kou') && ('B' in g || g.kind.startsWith('lookback'))) fine = true;
+  }
+  if (fine || ['cev', 'heston', 'sabr', 'cir'].includes(m.kind)) for (let i = 1; i <= steps; i++) t.push(T * i / steps);
+  t.sort((a, b) => a - b);
+  return t.filter((v, i) => !i || v - t[i - 1] > 1e-9 * T);
+}
+const index = (t, when) => { let best = 0; t.forEach((v, i) => { if (abs(v - when) < abs(t[best] - when)) best = i; }); return best; };
+
+function jumps(m, dr, dt, dim) {
+  const lam = m.lambda * dt, u = dr.uniform(dim), n = zeros(dr.N), J = zeros(dr.N), p0 = exp(-lam);
+  let most = 0;
+  for (let i = 0; i < dr.N; i++) { let p = p0, c = p0, j = 0; while (u[i] > c && j < 199) { j++; p *= lam / j; c += p; } n[i] = j; most = max(most, j); }
+  if (m.kind === 'merton') { const z = dr.normal(dim + 1); for (let i = 0; i < dr.N; i++) J[i] = k.merton_J(n[i], m.muJ, m.sigmaJ, z[i])[0]; return J; }
+  for (let j = 0; j < most; j++) {
+    const w = dr.uniform(100000 + dim * 64 + j);
+    for (let i = 0; i < dr.N; i++) if (n[i] > j) J[i] += w[i] < m.p ? -log(w[i] / m.p) / m.eta1 : log((1 - w[i]) / (1 - m.p)) / m.eta2;
+  }
+  return J;
+}
+
+export function simulate(m, t, dr, scheme = '') {
+  const n = t.length - 1, {N} = dr, {kind, r, q} = m, two = kind === 'heston' || kind === 'sabr', z = brownian(dr, t, two ? 2 : 1);
+  const S = [zeros(N).fill(m.S0)], out = {t, S, z, J: null, var: null};
+  const vars = f => Array.from({length: n}, (_, i) => f(i, t[i + 1] - t[i]));
+  if (kind === 'gbm') {
+    const step = scheme === 'milstein' ? k.gbm_mil_step : k.gbm_step;
+    for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i]; for (let p = 0; p < N; p++) b[p] = step(a[p], r, q, m.sigma, dt, w[p])[0]; }
+    out.var = vars((i, dt) => { const v = m.sigma ** 2 * dt; return () => v; });
+  } else if (kind === 'cev') {
+    for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i]; for (let p = 0; p < N; p++) b[p] = k.cev_step(a[p], r, q, m.sigma, m.beta, m.S0, dt, w[p])[0]; }
+    out.var = vars((i, dt) => p => m.sigma ** 2 * (S[i][p] / m.S0) ** (2 * m.beta - 2) * dt);
+  } else if (kind === 'heston') {
+    const {kappa, theta, xi, rho} = m, v = [zeros(N).fill(m.v0)];
+    for (let i = 0; i < n; i++) {
+      const a = S[i], b = S[i + 1] = zeros(N), va = v[i], vb = v[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i], y = z[1][i];
+      if (scheme === 'truncation') for (let p = 0; p < N; p++) { const o = k.heston_step(a[p], va[p], r, q, kappa, theta, xi, rho, dt, w[p], y[p]); b[p] = o[0]; vb[p] = o[6]; }
+      else for (let p = 0; p < N; p++) { vb[p] = k.qe_step(va[p], kappa, theta, xi, dt, w[p])[0]; b[p] = a[p] * exp(k.qe_logS(va[p], vb[p], r, q, kappa, theta, xi, rho, dt, y[p])[0]); }
+    }
+    out.v = v; out.var = vars((i, dt) => p => (max(v[i][p], 0) + max(v[i + 1][p], 0)) / 2 * dt);
+  } else if (kind === 'sabr') {
+    S[0].fill(m.S0 * exp((r - q) * t[n]));
+    let a = zeros(N).fill(m.alpha); const c = sqrt(1 - m.rho ** 2);
+    for (let i = 0; i < n; i++) { const F = S[i], b = S[i + 1] = zeros(N), a2 = zeros(N), dt = t[i + 1] - t[i], w = z[0][i], y = z[1][i]; for (let p = 0; p < N; p++) [b[p], a2[p]] = k.sabr_step(F[p], a[p], m.beta, m.nu, dt, m.rho * w[p] + c * y[p], w[p]); a = a2; }
+    S.forEach((s, i) => { const f = exp(-(r - q) * (t[n] - t[i])); for (let p = 0; p < N; p++) s[p] *= f; });
+  } else {
+    out.comp = (kind === 'merton' ? k.merton_comp(m.lambda, m.muJ, m.sigmaJ) : k.kou_comp(m.lambda, m.p, m.eta1, m.eta2))[0]; out.J = [];
+    for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i], J = out.J[i] = jumps(m, dr, dt, n + 2 * i); for (let p = 0; p < N; p++) b[p] = k.jump_step(a[p], r, q, m.sigma, out.comp, dt, w[p], J[p])[0]; }
+    out.var = vars((i, dt) => { const v = m.sigma ** 2 * dt; return () => v; });
+  }
+  return out;
+}
+
+function solveSym(A, b) {    // small symmetric systems, by elimination; a column with no pivot is left out
+  const n = b.length, a = A.map((r, i) => [...r, b[i]]), scale = A.map((r, i) => r[i]), x = zeros(n), used = [];
+  for (let c = 0; c < n; c++) {
+    if (!(a[c][c] > 1e-12 * scale[c])) { for (let i = 0; i < n; i++) a[i][c] = 0; continue; }
+    used.push(c);
+    for (let i = 0; i < n; i++) if (i !== c) { const f = a[i][c] / a[c][c]; if (f) for (let j = c; j <= n; j++) a[i][j] -= f * a[c][j]; }
+  }
+  for (const c of used) x[c] = a[c][n] / a[c][c];
+  return x;
+}
+const mean = v => { let s = 0; for (const a of v) s += a; return s / v.length; };
+
+export function estimate(y, controls = []) {
+  const N = y.length, my = mean(y), C = controls.map(c => [c, mean(c)]), A = C.map(([a, ma]) => C.map(([b, mb]) => { let s = 0; for (let p = 0; p < N; p++) s += (a[p] - ma) * (b[p] - mb); return s; }));
+  const beta = solveSym(A, C.map(([a, ma]) => { let s = 0; for (let p = 0; p < N; p++) s += (a[p] - ma) * (y[p] - my); return s; }));
+  const rep = zeros(REPS), n = N / REPS;
+  for (let p = 0; p < N; p++) { let v = y[p]; for (let c = 0; c < C.length; c++) v -= beta[c] * C[c][0][p]; rep[Math.trunc(p / n)] += v / n; }
+  const m = mean(rep); let s = 0; for (const a of rep) s += (a - m) ** 2;
+  return [m, sqrt(s / (REPS - 1) / REPS)];
+}
+
+const fillN = (N, f) => { const o = zeros(N); for (let p = 0; p < N; p++) o[p] = f(p); return o; };
+
+function value(m, g, sim, dr) {
+  const {t, S, J} = sim, {N} = dr, j = index(t, g.T), D = exp(-m.r * g.T), ST = S[j], phi = phiOf(g), {K} = g, dS = {}, dvar = {}, what = g.kind;
+  const into = i => dS[i] ??= zeros(N);
+  if (what === 'forward') return {y: fillN(N, p => D * (ST[p] - K)), dS: {[j]: zeros(N).fill(D)}, dvar};
+  if (what.startsWith('digital')) return {y: fillN(N, p => D * (phi * (ST[p] - K) > 0)), dS: null, dvar: null};
+  if (what.startsWith('asian')) {
+    const M = g.obs, ids = Array.from({length: M}, (_, i) => index(t, g.T * (i + 1) / M)), arith = g.avg === 'arith', y = zeros(N); ids.forEach(into);
+    for (let p = 0; p < N; p++) {
+      let A = 0; for (const i of ids) A += arith ? S[i][p] : log(S[i][p]); A = arith ? A / M : exp(A / M);
+      if (phi * (A - K) > 0) { y[p] = D * phi * (A - K); for (const i of ids) dS[i][p] += D * phi / M * (arith ? 1 : A / S[i][p]); }
+    }
+    return {y, dS, dvar};
+  }
+  const v = sim.var;
+  if (what.startsWith('lookback')) {
+    if (!v) throw new Refused(`${g.name}: lookbacks are unsupported under ${m.kind}`);
+    const side = K ? phi : -phi, best = S[0].slice(), where = new Int32Array(N).fill(-1), part = Array(N), y = zeros(N);
+    for (let i = 0; i < j; i++) {
+      const u = dr.uniform(50000 + i);
+      for (let p = 0; p < N; p++) {
+        const o = k.bridge_ext(S[i][p], J ? S[i + 1][p] * exp(-J[i][p]) : S[i + 1][p], side, v[i](p), u[p]), e = J ? side * max(side * o[0], side * S[i + 1][p]) : o[0];
+        if (side * e > side * best[p]) { best[p] = e; where[p] = i; part[p] = o; }
+      }
+    }
+    for (let i = 0; i <= j; i++) into(i);
+    for (let i = 0; i < j; i++) dvar[i] = zeros(N);
+    for (let p = 0; p < N; p++) {
+      let on;
+      if (K) { on = phi * (best[p] - K) > 0 ? D * phi : 0; y[p] = on * (best[p] - K); } else { on = -phi * D; y[p] = D * phi * (ST[p] - best[p]); dS[j][p] += phi * D; }
+      const i = where[p]; if (i < 0) dS[0][p] += on; else { const o = part[p]; dS[i][p] += on * o[1]; dS[i + 1][p] += on * o[2]; dvar[i][p] = on * o[3]; }
+    }
+    return {y, dS, dvar};
+  }
+  const on = fillN(N, p => phi * (ST[p] - K) > 0 ? D * phi : 0), y = fillN(N, p => on[p] * (ST[p] - K));
+  if (!('B' in g)) return {y, dS: {[j]: on}, dvar};
+  if (g.rebate) throw new Refused(`${g.name}: Monte Carlo has no rebates (the closed form and the PDE do)`);
+  if (!v) throw new Refused(`${g.name}: barriers are unsupported under ${m.kind}`);
+  const side = g.barrier[0] === 'u' ? 1 : -1, into_ = g.barrier.endsWith('in'), alive = zeros(N), w = zeros(N), o = Array(j);
+  for (let i = 0; i <= j; i++) into(i);
+  for (let i = 0; i < j; i++) dvar[i] = zeros(N);
+  for (let p = 0; p < N; p++) {
+    let a = 1;
+    for (let i = 0; i < j; i++) { o[i] = k.bridge_surv(S[i][p], J ? S[i + 1][p] * exp(-J[i][p]) : S[i + 1][p], g.B, side, max(v[i](p), 1e-30)); a *= o[i][0]; if (J && !(side * (g.B - S[i + 1][p]) > 0)) a = 0; }
+    alive[p] = a; const f = into_ ? 1 - a : a; w[p] = y[p] * f; dS[j][p] += on[p] * f;
+    if (y[p]) for (let i = 0; i < j; i++) if (o[i][0] > 1e-14) { const rest = (into_ ? -1 : 1) * y[p] * a / o[i][0]; dS[i][p] += rest * o[i][1]; dS[i + 1][p] += rest * o[i][2]; dvar[i][p] = rest * o[i][3]; }
+  }
+  return {y: w, dS, dvar, alive, plain: y};
+}
+
+// One reverse sweep over each path: d(payoff) in S0, r, T and every model parameter.
+function adjoint(m, g, sim, val) {
+  const {t, S, z, J} = sim, {kind, r, q} = m, N = S[0].length, j = index(t, g.T), {T} = g, names = kind === 'heston' ? ['kappa', 'theta', 'xi', 'rho'] : kind === 'cev' ? ['sigma', 'beta'] : ['sigma'];
+  const out = {S0: zeros(N), r: zeros(N), T: zeros(N)}; for (const n of names) out[n] = zeros(N); if (kind === 'heston') out.v0 = zeros(N);
+  for (let p = 0; p < N; p++) {
+    let lam = val.dS[j]?.[p] ?? 0, lv = 0, gr = -T * val.y[p], gT = -r * val.y[p]; const acc = [0, 0, 0, 0];
+    for (let i = j - 1; i >= 0; i--) {
+      const dt = t[i + 1] - t[i], w = dt / T;
+      if (lam !== 0 || lv !== 0) {
+        if (kind === 'heston') {
+          const o = k.heston_step(S[i][p], sim.v[i][p], r, q, m.kappa, m.theta, m.xi, m.rho, dt, z[0][i][p], z[1][i][p]);
+          for (let e = 0; e < 4; e++) acc[e] += lv * o[8 + e];
+          gr += lam * o[3]; gT += (lam * o[5] + lv * o[12]) * w; lv = lam * o[2] + lv * o[7]; lam *= o[1];
+        } else if (kind === 'cev') { const o = k.cev_step(S[i][p], r, q, m.sigma, m.beta, m.S0, dt, z[0][i][p]); acc[0] += lam * o[4]; acc[1] += lam * o[5]; gr += lam * o[2]; gT += lam * o[6] * w; lam *= o[1]; }
+        else { const o = J ? k.jump_step(S[i][p], r, q, m.sigma, sim.comp, dt, z[0][i][p], J[i][p]) : k.gbm_step(S[i][p], r, q, m.sigma, dt, z[0][i][p]); acc[0] += lam * o[4]; gr += lam * o[2]; gT += lam * o[J ? 6 : 5] * w; lam *= o[1]; }
+      }
+      if (kind === 'gbm' && val.dvar[i]) { acc[0] += val.dvar[i][p] * 2 * m.sigma * dt; gT += val.dvar[i][p] * m.sigma ** 2 * w; }
+      lam += val.dS[i]?.[p] ?? 0;
+    }
+    out.S0[p] = lam; out.r[p] = gr; out.T[p] = gT; names.forEach((n, e) => { out[n][p] = acc[e]; }); if (out.v0) out.v0[p] = lv;
+  }
+  if (J) delete out.T;    // the number of jumps moves with T too, and a path does not show that
+  return out;
+}
+
+function secondOrder(m, g, sim, val) {
+  const {t, S} = sim, N = S[0].length, j = index(t, g.T), {S0, r, q, sigma} = m, {T} = g;
+  if (g.kind.startsWith('digital') || 'B' in g) {
+    const ratio = (y, B, side) => {
+      const o = {S0: zeros(N), SS: zeros(N), sigma: zeros(N), ss: zeros(N), Ss: zeros(N), r: zeros(N), T: zeros(N)};
+      for (let p = 0; p < N; p++) {
+        if (!y[p]) continue;
+        let first, a = 0, b = 0, c = 0, d = 0;
+        for (let i = 0; i < j; i++) { const l = k.lr_logp(S[i][p], S[i + 1][p], r, q, sigma, t[i + 1] - t[i], B, side); if (!i) first = l; a += l[3]; b += l[4]; c += l[6]; d += l[7] * (t[i + 1] - t[i]) / T; }
+        const w = y[p], ls = first[1];
+        o.S0[p] = w * ls; o.SS[p] = w * (ls * ls + first[2]); o.sigma[p] = w * a; o.ss[p] = w * (a * a + b); o.Ss[p] = w * (ls * a + first[5]); o.r[p] = w * (c - T); o.T[p] = w * (d - r);
+      }
+      return o;
+    };
+    if (!('B' in g)) return ratio(val.y, 2 * S0, 0);
+    const out = ratio(fillN(N, p => val.plain[p] * val.alive[p]), g.B, 1);
+    if (g.barrier.endsWith('in')) { const van = ratio(val.plain, 2 * S0, 0); for (const n in out) out[n] = fillN(N, p => van[n][p] - out[n][p]); }
+    return out;
+  }
+  const o = {SS: zeros(N), Ss: zeros(N), ss: zeros(N)}, used = Object.entries(val.dS);
+  for (let p = 0; p < N; p++) {
+    let first = 0, ls = 0;
+    for (let i = 0; i < j; i++) { const l = k.lr_logp(S[i][p], S[i + 1][p], r, q, sigma, t[i + 1] - t[i], 2 * S0, 0); if (!i) first = l[1]; ls += l[3]; }
+    for (const [i, w] of used) { if (!w[p]) continue; const [a, aS, , b, bS, bs] = k.gbm_tan(S[i][p], S0, r, q, sigma, t[i]); o.SS[p] += w[p] * (a * first + aS); o.Ss[p] += w[p] * (b * first + bS); o.ss[p] += w[p] * (b * ls + bs); }
+  }
+  return o;
+}
+
+function extraControls(m, g, sim, dr, ST) {
+  const {r, q, S0} = m, {T, K} = g, {N} = dr;
+  if (K === undefined || g.kind === 'forward') return [];
+  const D = exp(-r * T), phi = phiOf(g), van = (X, s) => { const c = k.bs_pd(S0, K, T, r, q, s, phi)[0]; return fillN(N, p => D * max(phi * (X[p] - K), 0) - c); };
+  if (m.kind === 'gbm') {
+    if (g.kind.startsWith('asian') && g.avg === 'arith') { const geo = {...g, avg: 'geom'}, c = closed(m, geo).PV; return [value(m, geo, sim, dr).y.map(a => a - c)]; }
+    return 'B' in g || /^(asian|lookback|digital)/.test(g.kind) ? [van(ST, m.sigma)] : [];
+  }
+  if (m.kind !== 'cev' && m.kind !== 'heston') return [];
+  const j = index(sim.t, T), W = zeros(N), c = sqrt(1 - (m.rho ?? 0) ** 2);
+  for (let i = 0; i < j; i++) { const s = sqrt(sim.t[i + 1] - sim.t[i]), a = sim.z[0][i], b = sim.z[1]?.[i]; for (let p = 0; p < N; p++) W[p] += s * (b ? m.rho * a[p] + c * b[p] : a[p]); }
+  const s = m.kind === 'cev' ? m.sigma : sqrt(m.theta + (m.v0 - m.theta) * (1 - exp(-m.kappa * T)) / (m.kappa * T));
+  return [van(W.map(w => S0 * exp((r - q - s * s / 2) * T + s * w)), s)];
+}
+
+export function tail(total, q = 0.99) {
+  if (!total.every(Number.isFinite)) return {};
+  const m = mean(total), loss = total.map(a => m - a).sort(), i = Math.ceil(q * loss.length) - 1, bins = Array(64).fill(0), lo = loss[0], span = (loss.at(-1) - lo) || 1;
+  let s = 0; for (const a of loss) { s += a * a; bins[min(63, Math.trunc((a - lo) / span * 64))]++; }
+  return {PV: m, VaR99: loss[i], CVaR99: mean(loss.subarray(i)), sd: sqrt(s / loss.length), pnl: {lo: -(lo + span), hi: -lo, bins: bins.reverse()}};
+}
+
+const SHOWN = {S0: 'Delta', SS: 'Gamma', sigma: 'Vega', r: 'Rho', T: 'Theta', Ss: 'Vanna', ss: 'Volga', v0: 'd_v0', kappa: 'd_kappa', theta: 'd_theta', xi: 'd_xi', rho: 'd_rho', beta: 'd_beta'};
+
+export function monteCarlo(deck, paths = deck.mc.paths) {
+  const {model: m, legs, mc: o} = deck, dr = new Draws(paths, o.seed), {N} = dr;
+  if (m.kind === 'basket') return mcBasket(deck, dr);
+  if (RATES.has(m.kind)) return mcRates(deck, dr);
+  const steps = Math.trunc(o.steps), {r, q, S0} = m, straight = legs.filter(g => g.ex === 'european'), out = {legs: {}, paths: N}, total = zeros(N);
+  let sim, smooth;
+  if (straight.length) {
+    const t = grid(m, straight, steps), n = t.length - 1;
+    sim = simulate(m, t, dr); smooth = m.kind === 'heston' ? simulate(m, t, dr, 'truncation') : sim;
+    out.martingale = estimate(sim.S[n].map(s => s * exp(-(r - q) * t[n]) / S0 - 1));
+  }
+  const book = (y, qty) => { for (let p = 0; p < N; p++) total[p] += qty * y[p]; };
+  for (const g of legs) {
+    if (g.ex !== 'european') { const {y, ...res} = lsm(m, g, steps, N, Math.trunc(o.seed)); y ? book(y, g.qty) : total.fill(NaN); out.legs[g.name] = res; continue; }
+    let val;
+    try { val = value(m, g, sim, dr); } catch (e) { if (!(e instanceof Refused)) throw e; out.legs[g.name] = {refused: e.message}; total.fill(NaN); continue; }
+    book(val.y, g.qty);
+    const ST = sim.S[index(sim.t, g.T)], D = exp(-r * g.T), ctl = [ST.map(s => s * D - S0 * exp(-q * g.T)), ...extraControls(m, g, sim, dr, ST)], [PV, se] = estimate(val.y, ctl), res = {PV, se};
+    let adj = {};
+    if (val.dS && m.kind !== 'sabr' && (m.kind === 'gbm' || !Object.keys(val.dvar).length)) {
+      adj = adjoint(m, g, smooth, smooth === sim ? val : value(m, g, smooth, dr));
+      if (m.kind === 'gbm' && !g.kind.startsWith('lookback')) { const {SS, Ss, ss} = secondOrder(m, g, sim, val); Object.assign(adj, {SS, Ss, ss}); }
+    } else if (m.kind === 'gbm' && !val.dS) adj = secondOrder(m, g, sim, val);
+    for (const n in adj) { const [a, b] = estimate(adj[n], ctl.slice(0, 1)); res[SHOWN[n]] = n === 'T' ? -a : a; res[SHOWN[n] + '_se'] = b; }
+    if ('d_v0' in res) { res.Vega = 2 * sqrt(m.v0) * res.d_v0; res.Vega_se = 2 * sqrt(m.v0) * res.d_v0_se; }
+    out.legs[g.name] = res;
+  }
+  return Object.assign(out, tail(total));
+}
+
+// What a set of paths says about the book: prices with their errors, tail losses and drift, in float64 whatever drew the paths.
+export function ensemble(deck, sim) {
+  const {model: m, legs, mc} = deck, {t, S} = sim, N = S[0].length, dr = new Draws(N, mc.seed), n = t.length - 1, out = {legs: {}, paths: N}, total = zeros(N);
+  if (m.kind === 'gbm') sim.var = Array.from({length: n}, (_, i) => { const v = m.sigma ** 2 * (t[i + 1] - t[i]); return () => v; });
+  if (m.kind === 'cev') sim.var = Array.from({length: n}, (_, i) => p => m.sigma ** 2 * (S[i][p] / m.S0) ** (2 * m.beta - 2) * (t[i + 1] - t[i]));
+  if (m.kind === 'heston') sim.var = Array.from({length: n}, (_, i) => p => (sim.v[i][p] + sim.v[i + 1][p]) / 2 * (t[i + 1] - t[i]));
+  out.martingale = estimate(S[n].map(s => s * exp(-(m.r - m.q) * t[n]) / m.S0 - 1));
+  for (const g of legs) {
+    if (g.ex !== 'european' || (['merton', 'kou'].includes(m.kind) && ('B' in g || g.kind.startsWith('lookback')))) { total.fill(NaN); continue; }
+    try {
+      const {y} = value(m, g, sim, dr), ST = S[index(t, g.T)], D = exp(-m.r * g.T), [PV, se] = estimate(y, [ST.map(s => s * D - m.S0 * exp(-m.q * g.T))]);
+      out.legs[g.name] = {PV, se}; for (let p = 0; p < N; p++) total[p] += g.qty * y[p];
+    } catch (e) { if (!(e instanceof Refused)) throw e; total.fill(NaN); }
+  }
+  return Object.assign(out, tail(total));
+}
+
+// Largest gap between the sorted sample and a density's distribution function.
+export function ksDistance(sample, fp) {
+  const s = sample.slice().sort(), {x, p, h} = fp, c = zeros(p.length + 1); for (let i = 0; i < p.length; i++) c[i + 1] = c[i] + p[i] * h;
+  let worst = 0;
+  for (let i = 0; i < s.length; i++) { const y = ((fp.log ? log(s[i]) : s[i]) - x[0]) / h + 0.5, j = min(p.length - 1, max(0, Math.floor(y))), F = c[j] + p[j] * h * min(1, max(0, y - j)); worst = max(worst, abs(F - i / s.length), abs(F - (i + 1) / s.length)); }
+  return worst;
+}
+
+function basis(s, v, o) {    // Laguerre polynomials of the spot, and the variance beside them
+  o[0] = 1; o[1] = 1 - s; for (let n = 1; n < 4; n++) o[n + 1] = ((2 * n + 1 - s) * o[n] - n * o[n - 1]) / (n + 1);
+  if (v !== undefined) { o[5] = v; o[6] = v * v; o[7] = v * o[1]; o[8] = v * o[2]; }
+  return o;
+}
+
+export function lsm(m, g, steps, N, seed) {
+  if (m.kind === 'sabr' || 'B' in g) return {refused: `${g.name}: least-squares Monte Carlo is unsupported here`};
+  const {T, K} = g, {r, q, S0} = m, phi = phiOf(g), M = g.ex === 'bermudan' ? Math.trunc(g.dates) : 50, sub = ['cev', 'heston'].includes(m.kind) ? max(1, Math.ceil(steps / M)) : 1;
+  const t = Array.from({length: M * sub + 1}, (_, i) => T * i / (M * sub)), rules = [], heston = m.kind === 'heston', gbm = m.kind === 'gbm', nb = heston ? 9 : gbm ? 6 : 5, o = zeros(nb), d1 = exp(-r * T / M);
+  let S, cash, stop;
+  for (const run of [0, 1]) {
+    const sim = simulate(m, t, new Draws(N, seed + 7919 * (1 - run)));
+    S = Array.from({length: M + 1}, (_, i) => sim.S[i * sub]); cash = S[M].map(s => max(phi * (s - K), 0)); stop = new Int32Array(N).fill(M);
+    for (let j = M - 1; j > 0; j--) {
+      const s = S[j], v = heston ? sim.v[j * sub] : null;
+      for (let p = 0; p < N; p++) cash[p] *= d1;
+      const eu = gbm ? s.map(x => phi * (x - K) > 0 ? k.bs_pd(x, K, T * (M - j) / M, r, q, m.sigma, phi)[0] : 0) : null;    // waiting is worth the European price at least: a floor for the rule, and its best regressor
+      const row = p => { basis(s[p] / K, v ? v[p] / m.theta : undefined, o); if (eu) o[5] = eu[p] / K; };
+      if (!run) {
+        const A = Array.from({length: nb}, () => zeros(nb)), b = zeros(nb); let count = 0;
+        for (let p = 0; p < N; p++) if (phi * (s[p] - K) > 0) { count++; row(p); for (let a = 0; a < nb; a++) { b[a] += o[a] * cash[p]; for (let c = 0; c < nb; c++) A[a][c] += o[a] * o[c]; } }
+        rules[j] = count > 200 ? solveSym(A, b) : null;
+      }
+      if (rules[j]) for (let p = 0; p < N; p++) { const pay = phi * (s[p] - K); if (pay <= 0) continue; row(p); let c = 0; for (let a = 0; a < nb; a++) c += rules[j][a] * o[a]; if (pay > c && !(eu && pay <= eu[p])) { cash[p] = pay; stop[p] = j; } }
+    }
+    for (let p = 0; p < N; p++) cash[p] *= d1;
+  }
+  const D = exp(-r * T), ctl = [S[M].map(s => s * D - S0 * exp(-q * T))], eu = closed(m, {...g, ex: 'european'}), at_ = fillN(N, p => S[stop[p]][p]);
+  if (eu) ctl.push(S[M].map(s => D * max(phi * (s - K), 0) - eu.PV));
+  ctl.push(at_.map((s, p) => s * exp(-(r - q) * stop[p] * T / M) - S0));
+  const [PV, se] = estimate(cash, ctl), res = {PV: max(PV, phi * (S0 - K)), se, dates: M, y: cash};
+  if (['gbm', 'merton', 'kou'].includes(m.kind)) [res.Delta, res.Delta_se] = estimate(at_.map((s, p) => cash[p] > 0 ? phi * s / S0 * exp(-r * stop[p] * T / M) : 0), ctl.slice(0, 1));
+  return res;
+}
+
+function mcBasket(deck, dr) {
+  const {model: {r}, assets: A, legs, corr} = deck, d = A.length, {N} = dr, L = corr.map(() => zeros(d)), t = [0, ...new Set(legs.map(g => g.T))].sort((a, b) => a - b), z = brownian(dr, t, d);
+  for (let i = 0; i < d; i++) for (let j = 0; j <= i; j++) { let s = corr[i][j]; for (let e = 0; e < j; e++) s -= L[i][e] * L[j][e]; L[i][j] = i === j ? sqrt(max(s, 0)) : L[j][j] > 1e-8 ? s / L[j][j] : 0; }
+  const S = A.map((a, e) => { const path = [zeros(N).fill(a.S0)]; for (let i = 0; i < t.length - 1; i++) path.push(path[i].map((s, p) => { let w = 0; for (let f = 0; f <= e; f++) w += L[e][f] * z[f][i][p]; return k.gbm_step(s, r, a.q, a.sigma, t[i + 1] - t[i], w)[0]; })); return path; });
+  const out = {legs: {}, paths: N}, total = zeros(N);
+  for (const g of legs) {
+    const j = index(t, g.T), D = exp(-r * g.T), X = A.map((a, e) => S[e][j].map(s => a.w * s)), y = zeros(N), dX = A.map(() => zeros(N)), phi = phiOf(g);
+    for (let p = 0; p < N; p++) {
+      if (g.kind.startsWith('basket')) { let s = 0; for (const c of X) s += c[p]; if (phi * (s - g.K) > 0) { y[p] = D * phi * (s - g.K); for (const c of dX) c[p] = phi; } }
+      else if (g.kind === 'exchange') { if (X[0][p] > X[1][p]) { y[p] = D * (X[0][p] - X[1][p]); dX[0][p] = 1; dX[1][p] = -1; } }
+      else { let b = 0; for (let e = 1; e < d; e++) if (g.kind === 'bestof-call' ? X[e][p] > X[b][p] : X[e][p] < X[b][p]) b = e; if (X[b][p] > g.K) { y[p] = D * (X[b][p] - g.K); dX[b][p] = 1; } }
+      total[p] += g.qty * y[p];
+    }
+    const ctl = A.map((a, e) => X[e].map(x => D * x - a.w * a.S0 * exp(-a.q * g.T))), [PV, se] = estimate(y, ctl), res = out.legs[g.name] = {PV, se};
+    A.forEach((a, e) => { [res['Delta' + (e + 1)], res[`Delta${e + 1}_se`]] = estimate(X[e].map((x, p) => D * dX[e][p] * x / a.S0), ctl); });
+  }
+  out.cloud = {t, S: S[0]};
+  return Object.assign(out, tail(total));
+}
+
+function mcRates(deck, dr) {
+  const {model: m, legs} = deck, {kind, r0, kappa, sigma} = m, t = grid(m, legs, Math.trunc(deck.mc.steps)), n = t.length - 1, {N} = dr, cir = kind === 'cir', hw = kind === 'hullwhite', z = brownian(dr, t, cir ? 1 : 2), theta = hw ? 0 : m.theta;
+  const x = [zeros(N).fill(hw ? 0 : r0)], I = [zeros(N)];
+  for (let i = 0; i < n; i++) {
+    const a = x[i], b = x[i + 1] = zeros(N), J = I[i], G = I[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i];
+    if (cir) for (let p = 0; p < N; p++) { b[p] = k.qe_step(a[p], kappa, theta, sigma, dt, w[p])[0]; G[p] = J[p] + (a[p] + b[p]) / 2 * dt; }
+    else for (let p = 0; p < N; p++) { const [mn, sd, Im, Iv, cov] = k.ou_step(a[p], kappa, theta, sigma, dt); b[p] = mn + sd * w[p]; G[p] = J[p] + Im + cov / sd * w[p] + sqrt(max(Iv - (cov / sd) ** 2, 0)) * z[1][i][p]; }
+  }
+  const out = {legs: {}, paths: N}, total = zeros(N);
+  for (const g of legs) {
+    const j = index(t, g.T), T = g.T, shift = hw ? r0 * T + sigma ** 2 / (2 * kappa ** 2) * (T - 2 * (1 - exp(-kappa * T)) / kappa + (1 - exp(-2 * kappa * T)) / (2 * kappa)) : 0, D = I[j].map(a => exp(-a - shift)), zero = u => closedRates(m, {...g, kind: 'zcb', T: u}).PV;
+    let y = D, ctl = [];
+    if (g.kind !== 'zcb') {
+      const phi = phiOf(g), b = (1 - exp(-kappa * g.tau)) / kappa, P = x[j].map(hw ? a => exp(-r0 * g.tau - b * a - 0.5 * b * b * sigma ** 2 * (1 - exp(-2 * kappa * T)) / (2 * kappa) - b * (k.hw_shift(T, r0, kappa, sigma)[0] - r0)) : a => (cir ? k.cir_zcb : k.vasicek_zcb)(a, kappa, theta, sigma, g.tau)[0]), z0 = zero(T), z1 = zero(T + g.tau);
+      y = D.map((e, p) => e * max(phi * (P[p] - g.K), 0)); ctl = [D.map(e => e - z0), D.map((e, p) => e * P[p] - z1)];
+    }
+    const [PV, se] = estimate(y, ctl); out.legs[g.name] = {PV, se};
+    for (let p = 0; p < N; p++) total[p] += g.qty * y[p];
+  }
+  out.cloud = {t, S: x.map((a, i) => hw ? a.map(e => e + k.hw_shift(t[i], r0, kappa, sigma)[0]) : a)};
+  return Object.assign(out, tail(total));
+}
+
+// Closed forms and PDEs at once; Monte Carlo joins them when it is given.
+export function price(deck, mc = monteCarlo(deck)) {
+  const {model: m} = deck, out = {legs: {}, notices: [...deck.notices]};
+  for (const g of deck.legs) {
+    const res = {closed: closed(m, g, deck.assets, deck.corr), pde: pde(m, g, deck.pde), mc: mc?.legs[g.name] ?? null};
+    if (res.pde) delete res.pde.read;
+    res.best = res.closed ?? res.pde ?? res.mc; out.legs[g.name] = res;
+  }
+  if (mc) { const {legs: _, cloud: __, ...rest} = mc; out.mc = rest; }
+  out.total = Object.fromEntries(NAMES.map(n => [n, deck.legs.reduce((s, g) => s + g.qty * (out.legs[g.name].best?.[n] ?? NaN), 0)]));
+  return out;
+}
+
+// Value and Greeks of one leg across spots, for the payoff diagram.
+export function profile(deck, g, spots) {
+  const m = deck.model;
+  let solved = null, plain = null;
+  return spots.map(S0 => {
+    const at0 = {...m, S0, ...(m.kind === 'cev' ? {sigma: m.sigma * (S0 / m.S0) ** (m.beta - 1)} : {})};
+    if ('B' in g && (g.barrier[0] === 'u' ? S0 >= g.B : S0 <= g.B)) {
+      if (g.barrier.endsWith('out')) return {PV: g.rebate ?? 0, Delta: 0, Gamma: 0, Vega: 0, Theta: 0, Rho: 0, Vanna: 0, Volga: 0};
+      plain ??= (({B, barrier, rebate, ...rest}) => rest)(g); return closed(at0, plain) ?? pde(at0, plain, {nx: 200, nt: 100});
+    }
+    const c = closed(at0, g); if (c) return c;
+    if (VANILLA.has(g.kind) && ['gbm', 'cev', 'heston'].includes(m.kind) && !g.barrier?.endsWith('in')) { solved ??= pde(m, g, {nx: 600, nt: 200}, true); return solved.read(S0); }
+    if (VANILLA.has(g.kind) && ['gbm', 'cev', 'heston'].includes(m.kind)) return m.kind === 'heston' ? pde2d(at0, g, 120, 40, 40) : pde1d(at0, g, 200, 100);
+    return monteCarlo({...deck, model: at0, legs: [g], mc: {...deck.mc, steps: min(deck.mc.steps, 32)}}, 2048).legs[g.name];
+  });
+}
+export const payoffAt = (g, S) => { const phi = phiOf(g); return g.kind === 'forward' ? S - g.K : g.kind.startsWith('digital') ? +(phi * (S - g.K) > 0) : g.K === undefined ? NaN : g.barrier?.endsWith('out') && (g.barrier[0] === 'u' ? S >= g.B : S <= g.B) ? g.rebate ?? 0 : max(phi * (S - g.K), 0); };
+
+// --- hedging ---
+
+export function hedge(deck) {
+  const {model: m, hedge: o, legs: all} = deck, legs = all.filter(g => (g.kind === 'call' || g.kind === 'put') && !('B' in g) && g.ex === 'european');
+  if (m.kind !== 'gbm' || !legs.length || legs.length < all.length) throw new Refused('.hedge: replicates European calls and puts under gbm');
+  const {T} = legs[0], {r, q, sigma, S0} = m, paths = Math.trunc(o.paths), dr = new Draws(max(64, paths - paths % 64), Math.trunc(deck.mc.seed) + 101), {N} = dr;
+  if (legs.some(g => abs(g.T - T) > 1e-12)) throw new Refused('.hedge: every leg must have the same T');
+  const book = (S, tau) => { let v = 0, d = 0; for (const g of legs) { const b = k.bs_pd(S, g.K, tau, r, q, sigma, phiOf(g)); v += g.qty * b[0]; d += g.qty * b[1]; } return [v, d]; };
+  const runs = o.n.map(n => {
+    const dt = T / n, z = brownian(dr, Array.from({length: n + 1}, (_, i) => T * i / n), 1)[0], pnl = zeros(N), [v0, d0] = book(S0, T), grow = exp(r * dt), div = exp(q * dt);
+    for (let p = 0; p < N; p++) {
+      let S = S0, d = d0, cash = v0 - d * S - o.cost * abs(d) * S;
+      for (let i = 0; i < n; i++) {
+        S = k.gbm_step(S, r, q, sigma, dt, z[i][p])[0]; cash = cash * grow + d * (S * div - S);
+        if (i < n - 1) { const e = book(S, T - (i + 1) * dt)[1]; cash -= (e - d) * S + o.cost * abs(e - d) * S; d = e; }
+      }
+      let pay = 0; for (const g of legs) pay += g.qty * max(phiOf(g) * (S - g.K), 0);
+      pnl[p] = (cash + d * S - o.cost * abs(d) * S - pay) * exp(-r * T);
+    }
+    const mu = mean(pnl); let s = 0; for (const a of pnl) s += (a - mu) ** 2;
+    return {n, mean: mu, sd: sqrt(s / N), pnl};
+  });
+  return {runs};
+}
+
+// --- calibration ---
+
+export const BOUNDS = {heston: [[1e-4, 1], [0.05, 15], [1e-4, 1], [0.02, 3], [-0.98, 0.98]], sabr: [[1e-4, 50], [-0.98, 0.98], [1e-3, 8]], svi: [[-0.5, 2], [1e-5, 5], [-0.98, 0.98], [-2, 2], [1e-3, 3]]};
+export const PARAMS = {heston: ['v0', 'kappa', 'theta', 'xi', 'rho'], sabr: ['alpha', 'rho', 'nu'], svi: ['a', 'b', 'rho', 'm', 's']};
+
+export function hestonIv(p, S, K, T, r, q) {
+  const o = quadrature(u => k.heston_lewis_fit(S, K, T, r, q, ...p, u), log(S / K) + (r - q) * T), phi = K >= S * exp((r - q) * T) ? 1 : -1;
+  const iv = impliedVol((phi > 0 ? S * exp(-q * T) : K * exp(-r * T)) - o[0], S, K, T, r, q, phi), ve = k.bs_pv(S, K, T, r, q, iv, phi)[1];
+  return [iv, Array.from(o.subarray(1), a => -a / ve)];
+}
+function modelIv(kind, p, [T, K], S, r, q, beta) {
+  if (kind === 'heston') return hestonIv(p, S, K, T, r, q);
+  const F = S * exp((r - q) * T);
+  if (kind === 'sabr') { const o = k.hagan(K, F, T, p[0], beta, p[1], p[2]); return [o[0], o.slice(1, 4)]; }
+  const o = k.svi(log(K / F), ...p), v = sqrt(max(o[0], 1e-8) / T); return [v, o.slice(1, 6).map(a => a / (2 * v * T))];
+}
+
+// L-BFGS on [0, 1]^n: variables held at a bound sit out, and the line search bends along the box.
+export function lbfgsb(f, y, iters = 800, memory = 20) {
+  const n = y.length, dot = (a, b) => { let s = 0; for (let i = 0; i < n; i++) s += a[i] * b[i]; return s; }, clip = v => min(1, max(0, v));
+  let [F, g] = f(y), pairs = [];
+  for (let it = 0; it < iters; it++) {
+    const free = y.map((v, i) => +!(v <= 0 && g[i] > 0 || v >= 1 && g[i] < 0)), pg = g.map((a, i) => a * free[i]);
+    if (max(...y.map((v, i) => abs(clip(v - g[i]) - v))) < 1e-10) break;
+    let d = pg.map(a => -a); const al = [];
+    for (let i = pairs.length - 1; i >= 0; i--) { const {s, t, r} = pairs[i]; al[i] = r * dot(s, d); d = d.map((a, j) => (a - al[i] * t[j]) * free[j]); }
+    if (pairs.length) { const {s, t} = pairs.at(-1), c = dot(s, t) / dot(t, t); d = d.map(a => a * c); } else { const c = min(1, 0.1 / max(1e-300, sqrt(dot(pg, pg)))); d = d.map(a => a * c); }
+    for (let i = 0; i < pairs.length; i++) { const {s, t, r} = pairs[i], b = r * dot(t, d); d = d.map((a, j) => (a + s[j] * (al[i] - b)) * free[j]); }
+    if (dot(d, pg) >= 0) { d = pg.map(a => -a); pairs = []; }
+    let step = 1, y2, F2, g2, ok = false;
+    for (let ls = 0; ls < 40; ls++, step /= 2) {
+      y2 = y.map((v, i) => clip(v + step * d[i])); [F2, g2] = f(y2);
+      if (F2 <= F + 1e-4 * dot(g, y2.map((v, i) => v - y[i]))) { ok = true; break; }
+    }
+    if (!ok) { if (!pairs.length) break; pairs = []; continue; }
+    const s = y2.map((v, i) => v - y[i]), t = g2.map((v, i) => v - g[i]), st = dot(s, t);
+    if (st > 1e-14 * dot(t, t)) { pairs.push({s, t, r: 1 / st}); if (pairs.length > memory) pairs.shift(); }
+    const small = F - F2 <= 1e-15 * max(F, 1e-12); [y, F, g] = [y2, F2, g2];
+    if (small) break;
+  }
+  return [y, F];
+}
+
+function fit(kind, quotes, S, r, q, beta) {
+  const B = BOUNDS[kind], near = quotes.reduce((a, b) => abs(log(b[1] / S)) + 0.01 * b[0] < abs(log(a[1] / S)) + 0.01 * a[0] ? b : a)[2], v = near ** 2, T = quotes[0][0], w = v * T, far = quotes.at(-1)[2] ** 2;
+  const from = kind === 'heston' ? [[v, 1.5, far, 0.5, -0.5], [v, 4, v, 1, -0.2], [v, 0.6, 1.3 * v, 0.3, 0.3]] : kind === 'sabr' ? [[-0.3, 0.5], [0.3, 1], [-0.7, 2]].map(p => [near * S ** (1 - beta), ...p])
+    : [[0.5 * w, 0.1 * sqrt(T), -0.4, 0, 0.1], [0.8 * w, 0.04, 0, 0, 0.3], [0.2 * w, 0.2 * sqrt(T), -0.7, 0.1, 0.2]];
+  const real = y => y.map((a, i) => B[i][0] + (B[i][1] - B[i][0]) * a);
+  const f = y => {
+    const p = real(y), g = y.map(() => 0); let e2 = 0;
+    for (const x of quotes) { const [iv, d] = modelIv(kind, p, x, S, r, q, beta), e = iv - x[2]; e2 += x[3] * e * e; d.forEach((a, i) => { g[i] += 2e4 * x[3] * e * a * (B[i][1] - B[i][0]); }); }
+    return [1e4 * e2, g];
+  };
+  let best = null;
+  for (const p of from) { const got = lbfgsb(f, p.map((a, i) => min(1 - 1e-6, max(1e-6, (a - B[i][0]) / (B[i][1] - B[i][0]))))); if (!best || got[1] < best[1]) best = got; if (best[1] < 1e4 * quotes.length * 4e-12) break; }
+  return real(best[0]);
+}
+
+export function smile(kind, p, x, T, S, r, q, beta) {    // [w, g] at log-moneyness x
+  if (kind === 'svi') { const o = k.svi(x, ...p); return [o[0], o[8]]; }
+  if (kind === 'sabr') { const o = k.sabr_w(x, T, S * exp((r - q) * T), p[0], beta, p[1], p[2]); return [o[0], k.durrleman(x, o[0], o[1], o[2])[0]]; }
+  const K = S * exp((r - q) * T + x), o = quadrature(u => k.heston_lewis(S, K, T, r, q, ...p, u), -x), phi = x >= 0 ? 1 : -1, w = impliedVol((phi > 0 ? S * exp(-q * T) : K * exp(-r * T)) - o[0], S, K, T, r, q, phi) ** 2 * T;
+  return [w, -o[13] * exp(r * T) * K / k.smile_density(x, w, 1)[0]];
+}
+
+export function calibrate(deck) {
+  const {calibrate: {kind, beta}, model: {S0: S, r, q}} = deck, quotes = [...deck.quotes].sort((a, b) => a[0] - b[0] || a[1] - b[1]), expiries = [...new Set(quotes.map(x => x[0]))];
+  const groups = kind === 'heston' ? [[null, quotes]] : expiries.map(T => [T, quotes.filter(x => x[0] === T)]), out = {kind, beta, params: [], rows: [], warnings: [], slices: []};
+  for (const [T, group] of groups) {
+    const need = BOUNDS[kind].length;
+    if (group.length < need) throw new Refused(`.calibrate ${kind}: ${T === null ? 'the surface' : `expiry ${T}`} has ${group.length} quotes and needs ${need}`);
+    const p = fit(kind, group, S, r, q, beta); out.params.push([T, p]);
+    for (const x of group) out.rows.push([x[0], x[1], x[2], modelIv(kind, p, x, S, r, q, beta)[0]]);
+  }
+  out.rms_bps = 1e4 * sqrt(out.rows.reduce((s, x) => s + (x[3] - x[2]) ** 2, 0) / out.rows.length);
+  for (const T of expiries) {
+    const F = S * exp((r - q) * T), ks = quotes.filter(x => x[0] === T).map(x => log(x[1] / F)), a = min(...ks), b = max(...ks), pad = 0.25 * (b - a) + 0.02, p = (out.params.find(e => e[0] === T) ?? out.params[0])[1];
+    const kk = Array.from({length: 81}, (_, i) => a - pad + (b - a + 2 * pad) * i / 80), wg = kk.map(x => smile(kind, p, x, T, S, r, q, beta)), s = {T, k: kk, w: wg.map(e => e[0]), g: wg.map(e => e[1])}, i = s.g.indexOf(min(...s.g));
+    out.slices.push(s);
+    if (s.g[i] < 0) out.warnings.push(`butterfly arbitrage at T=${T}: the implied density is negative near K=${+(F * exp(kk[i])).toPrecision(4)}`);
+  }
+  const lin = (s, x) => { const h = s.k[1] - s.k[0], i = min(79, max(0, Math.trunc((x - s.k[0]) / h))), f = (x - s.k[i]) / h; return s.w[i] * (1 - f) + s.w[i + 1] * f; };
+  for (let e = 1; e < out.slices.length; e++) {
+    const a = out.slices[e - 1], b = out.slices[e], lo = max(a.k[0], b.k[0]), hi = min(a.k[80], b.k[80]);
+    let worst = 0, where = 0; for (let i = 0; i <= 60; i++) { const x = hi > lo ? lo + (hi - lo) * i / 60 : 0, d = lin(b, x) - lin(a, x); if (d < worst) { worst = d; where = x; } }
+    if (worst < -1e-10) out.warnings.push(`calendar arbitrage between T=${a.T} and T=${b.T}: total variance falls near k=${where.toFixed(3)}`);
+  }
+  return out;
+}
+
+// Implied and local volatility of the deck's own model over log-moneyness and expiry.
+export function volSurface(m, ks, Ts) {
+  const {S0: S, r, q} = m, one = (x, T) => {
+    const F = S * exp((r - q) * T), K = F * exp(x);
+    if (m.kind === 'gbm') return [m.sigma, m.sigma];
+    if (m.kind === 'cev' || m.kind === 'sabr') {
+      const p = m.kind === 'cev' ? [m.sigma * S ** (1 - m.beta), m.beta, 0, 1e-8] : [m.alpha, m.beta, m.rho, m.nu], o = k.sabr_w(x, T, F, ...p);
+      return [sqrt(o[0] / T), m.kind === 'cev' ? k.milstein(K, m.sigma, m.beta, S, 1, 1)[3] / K : sqrt(k.locvar(x, ...o)[0])];
+    }
+    const o = quadrature(lewisOf(m, S, K, T), -x), h = m.kind === 'heston' ? 12 : 8, eq = S * exp(-q * T), phi = x >= 0 ? 1 : -1;
+    return [impliedVol((phi > 0 ? eq : K * exp(-r * T)) - o[0], S, K, T, r, q, phi), sqrt(k.dupire_c(K, r, q, eq - o[0], -q * eq - o[4], -o[h], -o[h + 1])[0])];
+  };
+  const grid_ = Ts.map(T => ks.map(x => { try { return one(x, T); } catch (e) { if (!(e instanceof Refused)) throw e; return [NaN, NaN]; } }));
+  return {ks, Ts, iv: grid_.map(a => a.map(e => e[0])), local: grid_.map(a => a.map(e => e[1]))};
+}
+
+// A discrete Schrodinger bridge: path weights nearest to uniform that give each expiry its target distribution.
+export function reweight(values, cdfs, bins = 64, rounds = 200) {
+  const N = values[0].length, w = zeros(N).fill(1 / N), cells = values.map((v, e) => {
+    const s = v.slice().sort(), edges = Array.from({length: bins - 1}, (_, i) => { const p = (i + 1) / bins * (N - 1), j = Math.trunc(p); return s[j] + (p - j) * (s[min(j + 1, N - 1)] - s[j]); }), c = [0, ...edges.map(cdfs[e]), 1];
+    return {idx: Int32Array.from(v, a => { let lo = 0, hi = bins - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (edges[mid] < a) lo = mid + 1; else hi = mid; } return lo; }), want: c.slice(1).map((a, i) => a - c[i])};
+  });
+  for (let it = 0; it < rounds; it++) {
+    let worst = 0;
+    for (const {idx, want} of cells) {
+      const have = zeros(bins); for (let p = 0; p < N; p++) have[idx[p]] += w[p];
+      for (let b = 0; b < bins; b++) worst = max(worst, abs(have[b] - want[b]));
+      for (let p = 0; p < N; p++) w[p] *= want[idx[p]] / max(have[idx[p]], 1e-300);
+    }
+    if (worst < 1e-12) break;
+  }
+  return w;
+}
+export {ncdf};
+
+// Implied volatility and the risk-neutral chance of ending in the money, for the telemetry card.
+export function telemetry(m, g, res) {
+  const out = {};
+  if (RATES.has(m.kind) || m.kind === 'basket' || !(g.kind === 'call' || g.kind === 'put')) return out;
+  if (res?.PV > 0) try { out.IV = res.IV ?? impliedVol(res.PV, m.S0, g.K, g.T, m.r, m.q, phiOf(g)); } catch { /* outside the no-arbitrage range, as knock-outs often are */ }
+  const dig = {name: g.name, kind: g.kind === 'call' ? 'digital-call' : 'digital-put', K: g.K, T: g.T, ex: 'european'}, d = res?.PITM ?? (closed(m, dig) ?? pde(m, dig, {nx: 400, nt: 100}))?.PV * exp(m.r * g.T);
+  if (d >= 0) out.PITM = min(1, d);
+  return out;
+}
+
+// V, Delta and Gamma of one leg over (t, S).
+export function valueSurface(m, g, nx = 48, nt = 32) {
+  const {S0} = m, sd = m.sigma ?? sqrt(m.v0 ?? 0.04), wide = 2.5 * sd * sqrt(g.T), marks = [S0, g.K ?? S0, g.B ?? S0], lo = min(...marks) * exp(-wide), hi = max(...marks) * exp(wide);
+  let a = lo, b = hi; if (g.barrier?.endsWith('out')) { if (g.barrier[0] === 'u') b = g.B; else a = g.B; }
+  const S = Array.from({length: nx + 1}, (_, i) => a + (b - a) * i / nx), t = Array.from({length: nt + 1}, (_, i) => g.T * i / nt);
+  if ((m.kind === 'gbm' || m.kind === 'cev') && VANILLA.has(g.kind) && !g.barrier?.endsWith('in')) {
+    const r = pde1d(m, g, 500, 200, true), rows = t.map(when => { let k0 = 0; r.t.forEach((v, i) => { if (abs(v - when) < abs(r.t[k0] - when)) k0 = i; }); const V = r.V[k0]; return S.map(s => { const y = log(s), d1 = at(r.x, V, y, r.h, 1), d2 = at(r.x, V, y, r.h, 2); return [at(r.x, V, y, r.h, 0), d1 / s, (d2 - d1) / (s * s)]; }); });
+    return {S, t, PV: rows.map(w => w.map(e => e[0])), Delta: rows.map(w => w.map(e => e[1])), Gamma: rows.map(w => w.map(e => e[2])), boundary: r.boundary ?? null, by: 'Crank-Nicolson PDE'};
+  }
+  if (g.kind.startsWith('asian') || g.kind.startsWith('lookback') || !closed(m, g)) throw new Refused(`${g.name}: no value surface over (t, S) for ${g.kind} under ${m.kind}`);
+  const rows = t.map(when => S.map(s => { if ('B' in g && (g.barrier[0] === 'u' ? s >= g.B : s <= g.B)) { const {B, barrier, rebate, ...v} = g; return closed({...m, S0: s}, {...v, T: max(g.T - when, g.T / 200)}); } return closed({...m, S0: s}, {...g, T: max(g.T - when, g.T / 200)}); }));
+  return {S, t, PV: rows.map(w => w.map(e => e.PV)), Delta: rows.map(w => w.map(e => e.Delta ?? NaN)), Gamma: rows.map(w => w.map(e => e.Gamma ?? NaN)), boundary: null, by: m.kind === 'gbm' ? 'closed form' : m.kind === 'sabr' ? 'Hagan expansion' : 'Fourier integral'};
+}
+
+// The horizontal axis of the payoff diagram: spot, short rate, or the value of the basket.
+export function axis(deck) {
+  const {model: m, assets, legs} = deck, scaled = (fx, fk) => ({x: fx, K: fk}), same = scaled(v => v, v => v);
+  if (RATES.has(m.kind)) return {name: 'short rate r', at: m.r0, of: g => g.K && g.tau ? scaled(K => -log(K) / g.tau, x => exp(-x * g.tau)) : null, move: x => ({...deck, model: {...m, r0: x}})};
+  if (m.kind === 'basket') {
+    const parts = assets.map(a => a.w * a.S0), B0 = parts.reduce((a, b) => a + b, 0);
+    return {name: 'basket value', at: B0, of: g => { if (!g.K) return null; const c = g.kind === 'bestof-call' ? B0 / max(...parts) : g.kind === 'worstof-call' ? B0 / min(...parts) : 1; return scaled(K => K * c, x => x / c); }, move: x => ({...deck, assets: assets.map(a => ({...a, S0: a.S0 * x / B0}))})};
+  }
+  return {name: 'spot S', at: m.S0, of: () => same, move: null, legs};
+}
+
+// Every leg's value and Greeks along that axis.
+export function book(deck, points = 121, round = (lo, hi) => ({lo, hi})) {
+  const {model: m, legs, assets} = deck, ax = axis(deck), marks = [ax.at], rate = RATES.has(m.kind);
+  for (const g of legs) { const f = ax.of(g); if (f && g.K) marks.push(f.x(g.K)); if (g.B) marks.push(g.B); }
+  const span = rate ? 0.05 : 0.35 * max(...marks), lo = rate ? min(...marks) - span : max(min(...marks) - span, 0.02 * ax.at), hi = max(...marks) + span;
+  const {lo: from, hi: to} = round(lo, hi, 10), low = max(from, rate && m.kind !== 'cir' ? -1 : 1e-3 * ax.at), slow = g => !closed(m, g, deck.assets, deck.corr) && !VANILLA.has(g.kind), n = points, x = Array.from({length: n}, (_, i) => low + (to - low) * i / (n - 1));
+  const out = {axis: ax.name, at: ax.at, x, lo: from, hi: to, legs: {}};
+  const few = Array.from({length: 31}, (_, i) => low + (to - low) * i / 30), spread = rows => x.map((_, i) => {    // simulated legs, on fewer points
+    const s = i * 30 / (n - 1), j = min(29, Math.trunc(s)), f = s - j; return Object.fromEntries(NAMES.map(k_ => [k_, (rows[j][k_] ?? NaN) * (1 - f) + (rows[j + 1][k_] ?? NaN) * f]));
+  });
+  for (const g of legs) {
+    const sim = slow(g), at_ = sim ? few : x, got = !ax.move ? profile(deck, g, at_) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, 1024).legs[g.name]; });
+    if (m.kind === 'basket') { const B = assets.reduce((c, a) => c + a.w * a.S0, 0); for (const r of got) r.Delta = assets.reduce((c, a, i) => c + (r['Delta' + (i + 1)] ?? (i ? NaN : r.Delta)) * a.S0 / B, 0); }    // along the axis every asset moves together
+    const rows = sim ? spread(got) : got;
+    out.legs[g.name] = Object.fromEntries(NAMES.map(k_ => [k_, rows.map(r => r[k_] ?? NaN)]));
+    out.legs[g.name].payoff = x.map(v => ax.move ? NaN : payoffAt(g, v));
+  }
+  return out;
+}

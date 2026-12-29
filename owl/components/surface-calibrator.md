@@ -10,10 +10,10 @@ differentiable implied-volatility surface and discount-curve calibrator driven b
 
 ## capabilities
 
-- invert black-scholes implied volatility `sigma_imp(K, T)` to `< 1e-10` accuracy across strikes and expiries via jaeckel / householder-halley iteration [not-implemented: greenfield spec]
-- fit `heston`, `sabr`, or `svi` parameters to market option chains via multi-start bounded l-bfgs-b using exact analytical parameter gradients (`dIV/dtheta`) [not-implemented: greenfield spec]
-- audit fitted surfaces for static butterfly arbitrage (`d2C/dK2 >= 0` / durrleman g-function `g(k) >= 0`) and calendar-spread arbitrage (`d(w)/dT >= 0` where `w = sigma_imp^2 * T`), flagging violations explicitly [not-implemented: greenfield spec]
-- extract dupire local volatility `sigma_loc(T, K)` symbolically from smooth total-variance surfaces [not-implemented: greenfield spec]
+- invert black-scholes implied volatility `sigma_imp(K, T)` to `< 1e-10` accuracy across strikes and expiries via jaeckel / householder-halley iteration
+- fit `heston`, `sabr`, or `svi` parameters to market option chains via multi-start bounded l-bfgs-b using exact analytical parameter gradients (`dIV/dtheta`)
+- audit fitted surfaces for static butterfly arbitrage (`d2C/dK2 >= 0` / durrleman g-function `g(k) >= 0`) and calendar-spread arbitrage (`d(w)/dT >= 0` where `w = sigma_imp^2 * T`), flagging violations explicitly
+- extract dupire local volatility `sigma_loc(T, K)` symbolically from smooth total-variance surfaces
 
 ## interfaces
 

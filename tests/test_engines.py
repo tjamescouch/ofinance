@@ -1,0 +1,215 @@
+"""What must hold between the engines: closed form, PDE, Monte Carlo, Fokker-Planck, hedging and calibration."""
+import math
+
+import numpy as np
+import pytest
+from scipy import stats
+
+import js
+import ofinance as f
+
+GBM = ".model gbm S0=100 r=0.05 q=0.02 sigma=0.2\n"
+MODELS = {"gbm": GBM, "cev": ".model cev S0=100 r=0.03 q=0.01 sigma=0.2 beta=0.5\n",
+          "heston": ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\n",
+          "sabr": ".model sabr S0=100 r=0.02 q=0 alpha=0.2 beta=1 rho=-0.3 nu=0.4\n",
+          "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 muJ=-0.1 sigmaJ=0.15\n",
+          "kou": ".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5\n"}
+PRIMARY = ("PV", "Delta", "Gamma", "Vega", "Theta", "Rho")
+
+
+def book(text):
+    return f.price(f.parse(text))
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_the_discounted_asset_is_a_martingale(model):
+    drift, se = f.monte_carlo(f.parse(MODELS[model] + "A 1 call K=100 T=1"))["martingale"]
+    assert abs(drift) < 3 * se
+
+
+@pytest.mark.parametrize("model", ["gbm", "heston", "merton", "kou", "sabr"])
+def test_put_call_parity_of_closed_forms(model):
+    legs = book(MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\n.mc paths=1024 steps=8")["legs"]
+    m = f.parse(MODELS[model] + "C 1 call K=95 T=1")["model"]
+    want = f.closed(f.parse(GBM + "C 1 call K=95 T=1")["model"] | {"r": m["r"], "q": m["q"], "S0": m["S0"]}, {"kind": "forward", "K": 95.0, "T": 1.0, "ex": "european"})
+    for name in PRIMARY:
+        assert legs["C"]["closed"][name] - legs["P"]["closed"][name] == pytest.approx(want[name], abs=1e-10), name
+
+
+@pytest.mark.parametrize("model", ["gbm", "cev"])
+def test_put_call_parity_of_the_pde(model):
+    legs = book(MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\nF 1 forward K=95 T=1\n.mc paths=1024 steps=8")["legs"]
+    for name in PRIMARY:
+        assert legs["C"]["pde"][name] - legs["P"]["pde"][name] == pytest.approx(legs["F"]["pde"][name], abs=1e-10), name
+
+
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston"])
+def test_pde_and_monte_carlo_agree(model):
+    legs = "A 1 call K=105 T=1\nB 1 put K=95 T=1\nC 1 call K=100 T=1 barrier=up-out B=130\nD 1 put K=100 T=1 barrier=down-in B=85\n"
+    for name, r in book(MODELS[model] + legs)["legs"].items():
+        assert abs(r["pde"]["PV"] - r["mc"]["PV"]) < max(3 * r["mc"]["se"], 5e-4 * 100), (name, r)
+
+
+def test_monte_carlo_greeks_against_closed_forms():
+    text = GBM + """A 1 call K=105 T=1
+B 1 digital-put K=95 T=1
+C 1 call K=100 T=1 barrier=down-out B=88
+D 1 asian-call K=100 T=1 obs=12 avg=geom
+"""
+    z = []
+    for name, r in book(text)["legs"].items():
+        for g in ("Delta", "Gamma", "Vega", "Theta", "Rho", "Vanna", "Volga"):
+            if g in r["mc"]:
+                z.append(abs(r["mc"][g] - r["closed"][g]) / r["mc"][g + "_se"])
+                assert z[-1] < 5, (name, g, z[-1], r["closed"][g], r["mc"][g])
+    assert len(z) > 20 and np.mean(np.array(z) > 3) < 0.1
+
+
+def test_heston_sensitivities_against_fourier():
+    deck = f.parse(MODELS["heston"] + "A 1 call K=100 T=1\n.mc steps=128")
+    m, g, got = deck["model"], deck["legs"][0], f.monte_carlo(deck)["legs"]["A"]
+    for name in ("v0", "xi", "rho", "kappa", "theta"):
+        h = 1e-4
+        want = (f.closed(m | {name: m[name] + h}, g)["PV"] - f.closed(m | {name: m[name] - h}, g)["PV"]) / (2 * h)
+        assert abs(got["d_" + name] - want) < max(4 * got[f"d_{name}_se"], 0.03 * abs(want)), (name, got["d_" + name], want)
+
+
+def test_pathwise_greeks_match_common_random_numbers_path_by_path():
+    deck = f.parse(GBM + "A 1 call K=100 T=1")
+    m, g = deck["model"], deck["legs"][0]
+    t = f.grid(m, [g], 16)
+    pay = lambda **kw: f.value(m | kw, g, f.simulate(m | kw, t, f.Draws(4096, 1)), f.Draws(4096, 1))["y"]
+    dr = f.Draws(4096, 1)
+    sim = f.simulate(m, t, dr)
+    adj = f.adjoint(m, g, sim, f.value(m, g, sim, dr))
+    for name, h in (("S0", 1e-3), ("sigma", 1e-5)):
+        bump = (pay(**{name: m[name] + h}) - pay(**{name: m[name] - h})) / (2 * h)
+        gap = np.abs(bump - adj[name])
+        assert np.mean(gap < 1e-6 * max(1, np.abs(adj[name]).max())) > 0.998, name    # all but paths that cross the strike inside the bump
+        other = f.value(m | {name: m[name] - h}, g, f.simulate(m | {name: m[name] - h}, t, f.Draws(4096, 2)), f.Draws(4096, 2))["y"]
+        assert adj[name].var() < ((pay(**{name: m[name] + h}) - other) / (2 * h)).var() / 100
+
+
+def test_early_exercise_is_worth_something_and_nothing_where_it_should_not_be():
+    r = book(GBM.replace("q=0.02", "q=0") + "A 1 put K=100 T=1 ex=american\nB 1 put K=100 T=1 ex=bermudan dates=4\nC 1 put K=100 T=1\nD 1 call K=100 T=1 ex=american\nE 1 call K=100 T=1")["legs"]
+    assert r["A"]["pde"]["PV"] > r["B"]["pde"]["PV"] + 1e-3 > r["C"]["pde"]["PV"] + 2e-3
+    assert r["D"]["pde"]["PV"] == pytest.approx(r["E"]["pde"]["PV"], abs=1e-9)
+    t, s = np.array(r["A"]["pde"]["boundary"]).T
+    assert (np.diff(s) >= -1e-9).all() and s[-1] < 100 and r["A"]["pde"]["PV"] >= 0
+
+
+@pytest.mark.parametrize("leg", ["digital-call K=100 T=0.5", "call K=100 T=0.5 barrier=down-out B=95"])
+def test_gamma_does_not_oscillate(leg):
+    deck = f.parse(GBM + "A 1 " + leg)
+    r = f.pde1d(deck["model"], deck["legs"][0], 400, 50, surface=True)
+    x, V = r["x"], r["V"][-1]
+    S = np.exp(x)
+    gamma = np.gradient(np.gradient(V, S), S)[4:-4]
+    gamma = gamma[np.abs(gamma) > 1e-6 * np.abs(gamma).max()]
+    assert np.sum(np.diff(np.sign(np.diff(gamma))) != 0) <= 4    # a few smooth humps, not a sawtooth
+
+
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston", "vasicek", "cir"])
+def test_the_forward_density_keeps_its_mass_and_its_sign(model):
+    card = MODELS.get(model) or f".model {model} r0=0.03 kappa=0.5 theta=0.05 sigma={0.01 if model == 'vasicek' else 0.08}\n"
+    text = card + ("A 1 call K=100 T=1" if model in MODELS else "A 1 zcb T=1")
+    r = f.fokker_planck(f.parse(text)["model"], 1.0)
+    b = js.run({"x": {"do": "forward", "deck": text, "T": 1}})["x"]
+    for mass, low in ((r["mass_error"], r["lowest"]), (b["mass_error"], b["lowest"])):
+        assert mass < 1e-6 and low >= -1e-12
+    assert np.allclose(b["p"], r["p"], atol=1e-9 * r["p"].max())
+
+
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston"])
+def test_paths_and_the_forward_equation_have_one_distribution(model):
+    m = f.parse(MODELS[model] + "A 1 call K=100 T=1")["model"]
+    x = np.sort(np.log(f.simulate(m, np.linspace(0, 1, 65), f.Draws(65536, 1))["S"][-1]))
+    r = f.fokker_planck(m, 1.0)
+    cdf = np.interp(x, np.r_[r["x"] - r["h"] / 2, r["x"][-1] + r["h"] / 2], np.r_[0, np.cumsum(r["p"]) * r["h"]])
+    n = len(x)
+    assert max(np.max(np.arange(1, n + 1) / n - cdf), np.max(cdf - np.arange(n) / n)) < 1e-2
+
+
+def test_hedging_error_shrinks_with_every_refinement():
+    text = GBM + "A 1 call K=100 T=1\n.hedge n=12,52,252,1008 cost=0"
+    runs = f.hedge(f.parse(text))["runs"]
+    sd = [r["sd"] for r in runs]
+    assert all(b < a for a, b in zip(sd, sd[1:]))
+    assert sd[0] / sd[-1] == pytest.approx(math.sqrt(1008 / 12), rel=0.15)    # it falls as 1/sqrt(n)
+    assert all(abs(r["mean"]) < 4 * r["sd"] / math.sqrt(len(r["pnl"])) + 0.01 for r in runs)
+    assert np.allclose([r["sd"] for r in js.run({"x": {"do": "hedge", "deck": text}})["x"]], sd, rtol=1e-9)
+    dear = f.hedge(f.parse(text.replace("cost=0", "cost=0.002")))["runs"]
+    assert dear[-1]["mean"] < dear[0]["mean"] < 0    # costs eat more the more often one trades
+
+
+def quotes(vol, kind):
+    lines = [f".quote {T} {K} {vol(K, T)!r}" for T in (0.25, 0.5, 1.0, 2.0) for K in (80, 90, 100, 110, 120)]
+    return ".model gbm S0=100 r=0.02 q=0.01 sigma=0.2\n" + "\n".join(lines) + f"\n.calibrate {kind}"
+
+
+@pytest.mark.parametrize("kind", ["heston", "sabr"])
+def test_calibration_recovers_a_noise_free_surface(kind):
+    truth = (0.05, 2.0, 0.06, 0.6, -0.6)
+    if kind == "heston":
+        text = quotes(lambda K, T: float(f.heston_iv(truth, 100.0, K, T, 0.02, 0.01)[0]), kind)
+    else:
+        text = quotes(lambda K, T: float(f.k.hagan(K, 100 * math.exp(0.01 * T), T, 2.0, 0.5, -0.3, 0.6)[0]), kind + " beta=0.5")
+    for r in (f.calibrate(f.parse(text)), js.run({"x": {"do": "calibrate", "deck": text}})["x"]):
+        assert r["rms_bps"] < 2 and not r["warnings"]
+    if kind == "heston":
+        assert np.allclose(f.calibrate(f.parse(text))["params"][None], truth, rtol=1e-3)
+
+
+def test_arbitrage_is_named():
+    text = (js.ROOT / "examples" / "calibrate_svi.deck").read_text()
+    for r in (f.calibrate(f.parse(text)), js.run({"x": {"do": "calibrate", "deck": text}})["x"]):
+        assert any("calendar arbitrage between T=0.5 and T=1" in w for w in r["warnings"])
+    spike = quotes(lambda K, T: {80: 0.6, 90: 0.2, 100: 0.2, 110: 0.2, 120: 0.6}[K], "svi")
+    assert any("butterfly arbitrage" in w for w in f.calibrate(f.parse(spike))["warnings"])
+
+
+def test_implied_volatility_round_trip():
+    args, vols = [], []
+    for K in (40, 70, 95, 100, 130, 250):
+        for T in (0.02, 0.5, 5.0):
+            for s in (0.05, 0.2, 0.9):
+                for phi in (1.0, -1.0):
+                    p = float(f.k.bs(100.0, K, T, 0.03, 0.01, s, phi)[0])
+                    F, D = 100 * math.exp(0.02 * T), math.exp(-0.03 * T)
+                    if p - max(phi * D * (F - K), 0) > 1e-4:    # below that, rounding in the price itself moves the volatility
+                        args.append([p, 100.0, K, T, 0.03, 0.01, phi])
+                        vols.append(s)
+    assert len(vols) > 50
+    for got in ([f.implied_vol(*a) for a in args], js.run({"x": {"do": "iv", "args": args}})["x"]):
+        again = np.array([float(f.k.bs(a[1], a[2], a[3], a[4], a[5], s, a[6])[0]) for a, s in zip(args, got)])
+        assert np.abs(again - np.array([a[0] for a in args])).max() < 1e-12
+        assert np.abs(np.array(got) - vols).max() < 1e-10
+    with pytest.raises(f.Refused, match="no implied volatility"):
+        f.implied_vol(120.0, 100.0, 100.0, 1.0, 0.03, 0.01, 1.0)
+
+
+def test_dupire_gives_back_the_volatility_that_made_the_surface():
+    quiet = f.parse(MODELS["merton"].replace("lambda=0.5", "lambda=0") + "A 1 call K=100 T=1")["model"]
+    assert f.local_vol(quiet, 110.0, 1.0) == pytest.approx(0.2, abs=1e-8)
+    # Under Heston it is the variance expected at that spot, so near T = 0 it is v0 at the money.
+    h = f.parse(MODELS["heston"] + "A 1 call K=100 T=1")["model"]
+    assert f.local_vol(h, 100.0, 0.02) == pytest.approx(0.2, abs=0.01)
+    assert f.local_vol(h, 80.0, 0.5) > f.local_vol(h, 100.0, 0.5) > f.local_vol(h, 115.0, 0.5)
+
+
+def test_paths_reweighted_to_two_given_marginals():
+    m = f.parse(GBM + "A 1 call K=100 T=1")["model"]
+    S = f.simulate(m, np.array([0.0, 0.5, 1.0]), f.Draws(65536, 1))["S"]
+    cdfs = [lambda s, t=t: stats.norm.cdf((math.log(s / 100) - (0.03 - 0.5 * 0.25**2) * t) / (0.25 * math.sqrt(t))) for t in (0.5, 1.0)]    # the same drift, a higher volatility
+    w = f.reweight([S[1], S[2]], cdfs)
+    assert w.min() > 0 and w.sum() == pytest.approx(1, abs=1e-12)
+    for t, s in ((0.5, S[1]), (1.0, S[2])):
+        want = float(f.k.bs(100.0, 105.0, t, 0.05, 0.02, 0.25, 1.0)[0])
+        assert math.exp(-0.05 * t) * float(w @ np.maximum(s - 105, 0)) == pytest.approx(want, rel=0.02)
+
+
+def test_value_at_risk_of_a_short_put():
+    r = book(GBM + "A -1 put K=100 T=1\n.mc paths=262144 steps=4")    # the loss is counted from today's value of the book
+    ST = 100 * math.exp((0.03 - 0.02) + 0.2 * stats.norm.ppf(0.01))
+    assert r["mc"]["VaR99"] == pytest.approx(math.exp(-0.05) * (100 - ST) - r["legs"]["A"]["closed"]["PV"], rel=5e-3)
+    assert r["mc"]["CVaR99"] > r["mc"]["VaR99"]

@@ -1,0 +1,6 @@
+* American, Bermudan and European puts: the price of the right to exercise early.
+.model gbm S0=100 r=0.06 q=0.0 sigma=0.25
+AMER 1 put K=100 T=1 ex=american
+BERM 1 put K=100 T=1 ex=bermudan dates=4   ; quarterly
+EURO 1 put K=100 T=1
+.end

@@ -11,9 +11,9 @@ stochastic differential equation drift and diffusion laws written once so every 
 
 ## capabilities
 
-- evaluate drift `mu(t, X, theta)` and diffusion `sigma(t, X, theta)` together with exact symbolic diffusion spatial derivative `sigma'(X)` for strong order-1.0 milstein stepping (`0.5 * sigma * sigma' * (dW^2 - dt)`) [not-implemented: greenfield spec]
-- derive the exact symbolic ito infinitesimal generator `L f = df/dt + mu * df/dx + 0.5 * sigma^2 * d2f/dx2` on any smooth observable `f(t, x)` via first- and second-order symbolic differentiation [not-implemented: greenfield spec]
-- step correlated multi-asset, full-truncation / andersen-qe heston variance, jump-diffusion, and mean-reverting short-rate paths without negative-variance NaNs [not-implemented: greenfield spec]
+- evaluate drift `mu(t, X, theta)` and diffusion `sigma(t, X, theta)` together with exact symbolic diffusion spatial derivative `sigma'(X)` for strong order-1.0 milstein stepping (`0.5 * sigma * sigma' * (dW^2 - dt)`)
+- derive the exact symbolic ito infinitesimal generator `L f = df/dt + mu * df/dx + 0.5 * sigma^2 * d2f/dx2` on any smooth observable `f(t, x)` via first- and second-order symbolic differentiation
+- step correlated multi-asset, full-truncation / andersen-qe heston variance, jump-diffusion, and mean-reverting short-rate paths without negative-variance NaNs
 
 ## interfaces
 

@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8"><title>ofinance: the workbench, driven</title>
+<iframe id="page" style="width:1280px;height:800px;border:0"></iframe>
+<script type="module">
+// Opened by chrome.py. Drives viewer/index.html as a reader would, and posts what it saw to /result.
+const out = {adapter: null, results: {}}, r = out.results, errors = r.errors = [], page = document.getElementById('page');
+const sleep = ms => new Promise(f => setTimeout(f, ms));
+const load = async hash => {
+  page.src = 'about:blank'; await sleep(50);
+  const ready = new Promise(f => { page.onload = f; }); page.src = '/viewer/index.html' + hash; await ready;
+  const w = page.contentWindow; const log = w.console.error; w.console.error = (...a) => { errors.push(a.join(' ')); log(...a); }; w.addEventListener('error', e => errors.push(e.message)); w.addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
+};
+const $ = s => page.contentDocument.querySelector(s), all = s => [...page.contentDocument.querySelectorAll(s)];
+const until = async (what, test, ms = 30000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(40)) if (test()) return; throw new Error(`timed out waiting for ${what}; status: ${$('#status').textContent}`); };
+const idle = () => until('the deck to finish', () => !/computing|starting/.test($('#status').textContent) && !$('.stale'));
+const ink = () => { const c = $('#scope'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 90; return n; };
+const preset = async k => { const s = $('#preset'); s.value = k; s.dispatchEvent(new Event('change')); await sleep(80); await idle(); };
+try {
+  await load(''); await idle();
+  r.table = $('#table').textContent; r.legs = all('[data-leg]').length; r.strikes = all('[data-strike]').map(e => [e.getAttribute('role'), e.tabIndex, e.getAttribute('aria-label'), e.getAttribute('aria-valuenow')]); r.expiries = all('[data-expiry]').length;
+  const deck = () => $('#deck').value, before = deck(), pin = $('[data-strike="SHORT_C"]'), box = pin.getBoundingClientRect(), W = page.contentWindow, x = box.left + box.width / 2, y = box.top + 12;
+  const fire = (type, dx) => pin.dispatchEvent(new W.PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1, clientX: x + dx, clientY: y}));
+  pin.setPointerCapture = () => {}; pin.hasPointerCapture = () => true; pin.releasePointerCapture = () => {};
+  fire('pointerdown', 0); for (let i = 1; i <= 10; i++) { fire('pointermove', i * 3); await sleep(16); } fire('pointerup', 30); await sleep(100); await idle();
+  r.drag = [before, deck(), $('#table').textContent];
+  const key = $('[data-strike="SHORT_C"]'); key.focus(); key.dispatchEvent(new W.KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true})); await sleep(300); await idle(); r.key = deck(); r.live = $('#live').textContent;
+  const sc = $('#scope'), b = sc.getBoundingClientRect(); sc.dispatchEvent(new W.PointerEvent('pointermove', {bubbles: true, pointerId: 2, clientX: b.left + b.width * 0.5, clientY: b.top + b.height * 0.5})); await sleep(150);
+  r.card = getComputedStyle($('#card')).display === 'none' ? '' : $('#card').textContent;
+  $('#share').click(); await sleep(100); r.hash = W.location.hash;
+  r.views = {};
+  for (const v of ['paths', 'payoff', 'smile', 'pde', 'calibration', 'hedge']) { $('#tab-' + v).click(); await sleep(120); await idle(); await sleep(60); r.views[v] = {ink: ink(), message: $('#message').textContent, status: $('#status').textContent, selected: $('#tab-' + v).getAttribute('aria-selected')}; }
+  await preset('american_put'); $('#tab-paths').click(); await sleep(150); await idle(); r.american = $('#table').textContent;
+  await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
+  await preset('heston'); r.feller = $('#notices').textContent;
+  $('#deck').value = '.model gbm S0=100 sigma=0\nA 1 call K=1 T=1'; $('#run').click(); await until('a refusal', () => /sigma/.test($('#message').textContent), 10000); r.refused = [$('#message').textContent, $('#notices').textContent];
+  $('#deck').value = ''; $('#run').click(); await until('the empty deck to be refused', () => /no \.model/.test($('#message').textContent), 10000); r.empty = $('#message').textContent;
+  await load(r.hash); await idle(); r.shared = deck();
+} catch (e) { out.error = [e.message, ...errors, e.stack].join('\n'); }
+await fetch('/result', {method: 'POST', body: JSON.stringify(out)});
+</script>

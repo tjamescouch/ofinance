@@ -1,0 +1,5 @@
+* Volatility rises as spot falls: sigma (S/S0)^(beta-1).
+.model cev S0=100 r=0.03 q=0.01 sigma=0.25 beta=0.3
+PUT  1 put K=95 T=1 ex=american
+OUT  1 call K=100 T=1 barrier=down-out B=80
+.end
