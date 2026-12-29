@@ -4,6 +4,7 @@ import {parse, Refused, RATES} from './deck.mjs';
 import {divisions} from './plot.mjs';
 import {MODELS, openGpu, simulateOnGpu} from './gpu.mjs';
 
+const memo = new Map();
 let latest = 0, wanted = 'payoff', gpu;
 const breathe = () => new Promise(r => setTimeout(r));
 const post = (id, part, data) => postMessage({id, part, ...data});
@@ -17,10 +18,7 @@ async function run({id, text, view, leg, quick}) {
   const t0 = performance.now();
   let deck;
   try { deck = parse(text); } catch (e) { if (!(e instanceof Refused)) throw e; return post(id, 'refused', {message: e.message}); }
-  if (quick) {    // one frame of a drag
-    const legs = {}; for (const g of deck.legs) { const best = f.closed(deck.model, g, deck.assets, deck.corr) ?? f.pde(deck.model, g, {nx: 400, nt: 100}); if (best) { delete best.read; legs[g.name] = best; } }
-    return post(id, 'frame', {deck, legs, book: f.book(deck, 81, divisions), ms: performance.now() - t0});
-  }
+  if (quick) return post(id, 'frame', {deck, ...f.frame(deck, memo, divisions), ms: performance.now() - t0});    // one frame of a drag
   const price = f.price(deck, null);
   for (const g of deck.legs) Object.assign(price.legs[g.name], {tele: f.telemetry(deck.model, g, price.legs[g.name].best)});
   post(id, 'price', {deck, price, ms: performance.now() - t0});

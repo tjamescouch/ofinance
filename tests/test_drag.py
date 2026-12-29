@@ -1,0 +1,34 @@
+"""A frame of a drag: coarser than the full solve, but close to it, and the same whether or not work was reused."""
+import numpy as np
+import pytest
+
+import js
+
+GBM = ".model gbm S0=100 r=0.06 q=0.02 sigma=0.25\n"
+CEV = ".model cev S0=100 r=0.03 q=0.01 sigma=0.25 beta=0.3\n"
+HESTON = ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\n"
+FAST = {    # one-dimensional grids and Fourier integrals: within 5e-4 of the full table, and of the diagram's highest value
+    "american put": GBM + "A 1 put K=100 T=1 ex=american", "american call": GBM + "A 1 call K=110 T=0.25 ex=american", "bermudan": GBM + "A 1 put K=100 T=1 ex=bermudan dates=4",
+    "cev american": CEV + "A 1 put K=95 T=1 ex=american", "cev knock-out": CEV + "A 1 call K=100 T=1 barrier=down-out B=80", "cev knock-in": CEV + "A 1 call K=100 T=1 barrier=up-in B=120 rebate=2",
+    "heston": HESTON + "A 1 call K=100 T=1", "heston, a month": HESTON + "A 1 put K=100 T=0.1", "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.15 lambda=0.4 muJ=-0.2 sigmaJ=0.1\nA 1 put K=85 T=0.25"}
+COARSE = {    # Heston's two-dimensional grid: within 5e-3
+    "heston american": HESTON + "A 1 put K=100 T=1 ex=american", "heston knock-out": HESTON + "A 1 call K=100 T=1 barrier=down-out B=80", "heston knock-in": HESTON + "A 1 put K=100 T=1 barrier=down-in B=80"}
+
+
+@pytest.mark.parametrize("decks, close", [(FAST, 5e-4), (COARSE, 5e-3)], ids=["fast", "coarse"])
+def test_a_frame_is_close_to_the_full_solve(decks, close):
+    small = "\n.mc paths=512 steps=4\n"
+    got = js.run({f"{do}|{k}": job for k, t in decks.items() for do, job in (("frame", {"do": "frames", "decks": [t]}), ("price", {"do": "price", "deck": t + small}), ("book", {"do": "book", "deck": t, "points": 81}))})
+    for k in decks:
+        frame, full = got[f"frame|{k}"][0], got[f"price|{k}"]["legs"]["A"]["best"]
+        assert frame["legs"]["A"]["PV"] == pytest.approx(full["PV"], rel=close), k
+        a, b = (np.array(r["legs"]["A"]["PV"], float) for r in (frame["book"], got[f"book|{k}"]))
+        assert np.abs(a - b).max() < close * np.abs(b).max(), k
+
+
+def test_reused_work_changes_nothing():
+    text = GBM + "A 1 put K={} T=1 ex=american\nB -2 put K=100 T=1 ex=bermudan dates=4\nC 1 asian-call K=100 T=1 obs=4\nD 1 put K=100 T=1 ex=american\n"
+    drag = [text.format(k) for k in (100, 101, 103, 100)]
+    got = js.run({"drag": {"do": "frames", "decks": drag}, **{str(i): {"do": "frames", "decks": [t]} for i, t in enumerate(drag)}})
+    assert got["drag"] == [got[str(i)][0] for i in range(len(drag))]
+    assert got["drag"][0]["legs"]["A"] != got["drag"][1]["legs"]["A"]

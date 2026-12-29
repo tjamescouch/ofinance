@@ -67,6 +67,7 @@ SEL2METAL=path/to/sel2metal .venv/bin/python src/live.py
 ```
 
 - **PDE.** Crank–Nicolson in ln S with four backward-Euler half-steps after every kink. Early exercise is solved by policy iteration. Heston uses an alternating-direction scheme on (S, v).
+- **Dragging.** Each frame solves only the leg that moved, once, on a coarser grid, and reads both the table and the diagram from that solution. Prices in a frame are within 5e-4 of the full ones, or 5e-3 where Heston needs a grid; the full solve replaces them on release. A simulated leg keeps its last table price until then.
 - **Monte Carlo.** Scrambled Sobol points, Brownian bridge, antithetic pairs and control variates. Heston's variance takes Andersen's quadratic-exponential step, so it is never negative. The Python and JavaScript engines draw the same numbers.
 - **WebGPU** draws the path cloud, its density, VaR and CVaR, in float32; the summary is taken in float64. Prices and Greeks in the table always come from the float64 engines. Without WebGPU, or under SABR, baskets and rates, the CPU draws the paths too, and the page says so.
 - **Calibration.** Several starts of bounded L-BFGS-B with the exact gradient, then a check for butterfly and calendar arbitrage.
@@ -91,7 +92,7 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 - **No PDE for jumps, SABR, short rates or baskets.** Early exercise of knock-ins, and rebates under jumps, are refused.
 - **Gamma, Vanna and Volga by Monte Carlo** are given under `gbm` only.
 - **The lookback formula** needs r ≠ q; otherwise the other engines answer.
-- **Speed.** A drag frame takes under 16 ms for closed-form decks. Decks that need a PDE for every frame are slower.
+- **Speed.** Measured in a browser on an Apple-silicon Mac, a typical drag frame takes about 1 ms or less with closed forms, 7 ms under Heston, and 3–10 ms with a one-dimensional PDE; American exercise under Heston takes 6 ms in Node. Two cases miss 16 ms: a knock-in under Heston (18 ms in Node), and dragging a leg that only simulation can price, such as an arithmetic Asian (55 ms). The first frame, and any frame that rescales the axis, computes every leg and takes longer.
 - **Path reweighting** to given marginals (`reweight` in both engines) has no control on the page.
 
 ## Files

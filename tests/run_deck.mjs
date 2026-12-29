@@ -7,6 +7,8 @@ import {parse, edit, toFragment, fromFragment} from '../viewer/deck.mjs';
 const first = v => Array.from(v.slice(0, 64));
 const DO = {
   price: ({deck}) => f.price(parse(deck)),
+  frames: ({decks}) => { const memo = new Map(); return decks.map(d => f.frame(parse(d), memo)); },    // a drag, frame after frame
+  book: ({deck, points}) => f.book(parse(deck), points),
   parse: ({deck}) => { const d = parse(deck); return {legs: d.legs, model: d.model, notices: d.notices}; },
   paths: ({deck, t, scheme, n = 4096}) => { const s = f.simulate(parse(deck).model, t, new f.Draws(n, 1), scheme); return s.S.map(first); },
   forward: ({deck, T}) => { const {rows, ...r} = f.fokkerPlanck(parse(deck).model, T); return {...r, x: Array.from(r.x), p: Array.from(r.p)}; },

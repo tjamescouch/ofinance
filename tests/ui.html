@@ -29,6 +29,11 @@ try {
   $('#share').click(); await sleep(100); r.hash = W.location.hash;
   r.views = {};
   for (const v of ['paths', 'payoff', 'smile', 'pde', 'calibration', 'hedge']) { $('#tab-' + v).click(); await sleep(120); await idle(); await sleep(60); r.views[v] = {ink: ink(), message: $('#message').textContent, status: $('#status').textContent, selected: $('#tab-' + v).getAttribute('aria-selected')}; }
+  $('#tab-payoff').click(); await preset('american_put');
+  const put = $('[data-strike="AMER"]'), at = put.getBoundingClientRect(), move = (type, dx) => put.dispatchEvent(new W.PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 3, button: 0, buttons: 1, clientX: at.left + at.width / 2 + dx, clientY: at.top + 12}));
+  put.setPointerCapture = () => {}; put.hasPointerCapture = () => true; put.releasePointerCapture = () => {};
+  move('pointerdown', 0); for (let i = 1; i <= 10; i++) { move('pointermove', i * 4); await sleep(16); } await until('a frame', () => /frame in/.test($('#status').textContent)); r.frame = $('#status').textContent; move('pointerup', 40); await sleep(100); await idle();
+  r.dragged = [deck(), $('#table').textContent];
   await preset('american_put'); $('#tab-paths').click(); await sleep(150); await idle(); r.american = $('#table').textContent;
   await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
   await preset('heston'); r.feller = $('#notices').textContent;

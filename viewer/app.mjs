@@ -226,7 +226,7 @@ function set(p, value) {
   p.g[p.key] = v; ask(text);
 }
 function wire(el) {
-  el.onpointerdown = e => { e.preventDefault(); el.focus({preventScroll: true}); el.setPointerCapture(e.pointerId); dragging = true; grab = e.clientX - stage.getBoundingClientRect().left - el.pin.true; railMax = map.rail.max; if (leg !== el.pin.g.name) { leg = el.pin.g.name; render(); } };
+  el.onpointerdown = e => { e.preventDefault(); el.focus({preventScroll: true}); el.setPointerCapture(e.pointerId); dragging = true; grab = e.clientX - stage.getBoundingClientRect().left - el.pin.true; railMax = map.rail.max; if (leg !== el.pin.g.name) { leg = el.pin.g.name; render(); } ask(deckBox.value); };    // a frame of the deck as it is, so that the first move finds the other legs done
   el.onpointermove = e => { if (!dragging || !el.hasPointerCapture(e.pointerId) || !map) return; set(el.pin, el.pin.from(e.clientX - stage.getBoundingClientRect().left - grab)); };
   el.onpointerup = el.onpointercancel = () => { if (!dragging) return; dragging = false; railMax = null; if (!busy) run(); say(describe(el.pin.g.name)); };
   el.onkeydown = e => {
