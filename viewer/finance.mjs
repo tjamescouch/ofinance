@@ -537,6 +537,8 @@ export const hash3 = (a, b, c) => mix(Math.imul(mix(mix(a + 0x9E3779B9 | 0) ^ b)
 const reverse = x => { x = x >>> 1 & 0x55555555 | (x & 0x55555555) << 1; x = x >>> 2 & 0x33333333 | (x & 0x33333333) << 2; x = x >>> 4 & 0x0F0F0F0F | (x & 0x0F0F0F0F) << 4; x = x >>> 8 & 0x00FF00FF | (x & 0x00FF00FF) << 8; return (x >>> 16 | x << 16) >>> 0; };
 const owen = (x, seed) => { x = reverse(x) + seed | 0; x ^= Math.imul(x, 0x6C50B47C); x ^= Math.imul(x, 0xB82F1E52); x ^= Math.imul(x, 0xC7AFE638); x ^= Math.imul(x, 0x8D22F6E6); return reverse(x); };
 
+const NORMALS = new Map();
+
 export class Draws {
   constructor(paths, seed) { this.N = paths; this.half = paths / (2 * REPS); this.seed = Math.trunc(seed); }
   fill(dim, f) {
@@ -549,7 +551,12 @@ export class Draws {
     return out;
   }
   uniform(dim) { return this.fill(dim, u => u); }
-  normal(dim) { return this.fill(dim, ninv); }
+  normal(dim) {    // a curve asks for the same few normals at every spot, so small sets are kept
+    if (this.N > 2048) return this.fill(dim, ninv);
+    const key = `${this.N} ${this.seed} ${dim}`; let z = NORMALS.get(key);
+    if (!z) { if (NORMALS.size >= 256) NORMALS.clear(); NORMALS.set(key, z = this.fill(dim, ninv)); }
+    return z;
+  }
 }
 
 export function bridge(n) {    // [index, left, right]: the end first, then midpoints, breadth first
@@ -599,6 +606,11 @@ function jumps(m, dr, dt, dim) {
   return J;
 }
 
+// SABR's variance over each step, in the coordinate its bridges use.
+function sabrVariance(m, t, v) {
+  return Array.from({length: t.length - 1}, (_, i) => { const F = m.S0 * exp((m.r - m.q) * (t.at(-1) - (t[i] + t[i + 1]) / 2)), dt = t[i + 1] - t[i]; return p => k.sabr_tv(v[i][p], v[i + 1][p], F, m.beta, dt)[0]; });
+}
+
 export function simulate(m, t, dr, scheme = '') {
   const n = t.length - 1, {N} = dr, {kind, r, q} = m, two = kind === 'heston' || kind === 'sabr', z = brownian(dr, t, two ? 2 : 1);
   const S = [zeros(N).fill(m.S0)], out = {t, S, z, J: null, var: null};
@@ -620,9 +632,10 @@ export function simulate(m, t, dr, scheme = '') {
     out.v = v; out.var = vars((i, dt) => p => (max(v[i][p], 0) + max(v[i + 1][p], 0)) / 2 * dt);
   } else if (kind === 'sabr') {
     S[0].fill(m.S0 * exp((r - q) * t[n]));
-    let a = zeros(N).fill(m.alpha); const c = sqrt(1 - m.rho ** 2);
-    for (let i = 0; i < n; i++) { const F = S[i], b = S[i + 1] = zeros(N), a2 = zeros(N), dt = t[i + 1] - t[i], w = z[0][i], y = z[1][i]; for (let p = 0; p < N; p++) [b[p], a2[p]] = k.sabr_step(F[p], a[p], m.beta, m.nu, dt, m.rho * w[p] + c * y[p], w[p]); a = a2; }
+    let a = zeros(N).fill(m.alpha); const v = [a];
+    for (let i = 0; i < n; i++) { const F = S[i], b = S[i + 1] = zeros(N), a2 = zeros(N), dt = t[i + 1] - t[i], w = z[0][i], y = z[1][i]; for (let p = 0; p < N; p++) [b[p], a2[p]] = k.sabr_step(F[p], a[p], m.beta, m.nu, m.rho, dt, y[p], w[p]); v.push(a = a2); }
     S.forEach((s, i) => { const f = exp(-(r - q) * (t[n] - t[i])); for (let p = 0; p < N; p++) s[p] *= f; });
+    out.v = v; out.var = sabrVariance(m, t, v);
   } else {
     out.comp = (kind === 'merton' ? k.merton_comp(m.lambda, m.muJ, m.sigmaJ) : k.kou_comp(m.lambda, m.p, m.eta1, m.eta2))[0]; out.J = [];
     for (let i = 0; i < n; i++) { const a = S[i], b = S[i + 1] = zeros(N), dt = t[i + 1] - t[i], w = z[0][i], J = out.J[i] = jumps(m, dr, dt, n + 2 * i); for (let p = 0; p < N; p++) b[p] = k.jump_step(a[p], r, q, m.sigma, out.comp, dt, w[p], J[p])[0]; }
@@ -655,7 +668,7 @@ export function estimate(y, controls = []) {
 const fillN = (N, f) => { const o = zeros(N); for (let p = 0; p < N; p++) o[p] = f(p); return o; };
 
 function value(m, g, sim, dr) {
-  const {t, S, J} = sim, {N} = dr, j = index(t, g.T), D = exp(-m.r * g.T), ST = S[j], phi = phiOf(g), {K} = g, dS = {}, dvar = {}, what = g.kind;
+  let {S} = sim; const {t, J} = sim, {N} = dr, j = index(t, g.T), D = exp(-m.r * g.T), ST = S[j], phi = phiOf(g), {K} = g, dS = {}, dvar = {}, what = g.kind;
   const into = i => dS[i] ??= zeros(N);
   if (what === 'forward') return {y: fillN(N, p => D * (ST[p] - K)), dS: {[j]: zeros(N).fill(D)}, dvar};
   if (what.startsWith('digital')) return {y: fillN(N, p => D * (phi * (ST[p] - K) > 0)), dS: null, dvar: null};
@@ -667,7 +680,8 @@ function value(m, g, sim, dr) {
     }
     return {y, dS, dvar};
   }
-  const v = sim.var;
+  const v = sim.var, sabr = m.kind === 'sabr', line = s => exp(k.sabr_x(s, m.S0, m.beta)[0]);
+  if (sabr && ('B' in g || what.startsWith('lookback'))) S = S.map(row => row.map(line));    // the bridges run in SABR's own coordinate, whose exponential stands in for S; no pathwise Greeks come from it
   if (what.startsWith('lookback')) {
     if (!v) throw new Refused(`${g.name}: lookbacks are unsupported under ${m.kind}`);
     const side = K ? phi : -phi, best = S[0].slice(), where = new Int32Array(N).fill(-1), part = Array(N), y = zeros(N);
@@ -678,6 +692,7 @@ function value(m, g, sim, dr) {
         if (side * e > side * best[p]) { best[p] = e; where[p] = i; part[p] = o; }
       }
     }
+    if (sabr) for (let p = 0; p < N; p++) best[p] = k.sabr_S(log(best[p]), m.S0, m.beta)[0];
     for (let i = 0; i <= j; i++) into(i);
     for (let i = 0; i < j; i++) dvar[i] = zeros(N);
     for (let p = 0; p < N; p++) {
@@ -685,22 +700,22 @@ function value(m, g, sim, dr) {
       if (K) { on = phi * (best[p] - K) > 0 ? D * phi : 0; y[p] = on * (best[p] - K); } else { on = -phi * D; y[p] = D * phi * (ST[p] - best[p]); dS[j][p] += phi * D; }
       const i = where[p]; if (i < 0) dS[0][p] += on; else { const o = part[p]; dS[i][p] += on * o[1]; dS[i + 1][p] += on * o[2]; dvar[i][p] = on * o[3]; }
     }
-    return {y, dS, dvar};
+    return {y, dS: sabr ? null : dS, dvar};
   }
   const on = fillN(N, p => phi * (ST[p] - K) > 0 ? D * phi : 0), y = fillN(N, p => on[p] * (ST[p] - K));
   if (!('B' in g)) return {y, dS: {[j]: on}, dvar};
   if (g.rebate) throw new Refused(`${g.name}: Monte Carlo has no rebates (the closed form and the PDE do)`);
   if (!v) throw new Refused(`${g.name}: barriers are unsupported under ${m.kind}`);
-  const side = g.barrier[0] === 'u' ? 1 : -1, into_ = g.barrier.endsWith('in'), alive = zeros(N), w = zeros(N), o = Array(j);
+  const side = g.barrier[0] === 'u' ? 1 : -1, B = sabr ? line(g.B) : g.B, into_ = g.barrier.endsWith('in'), alive = zeros(N), w = zeros(N), o = Array(j);
   for (let i = 0; i <= j; i++) into(i);
   for (let i = 0; i < j; i++) dvar[i] = zeros(N);
   for (let p = 0; p < N; p++) {
     let a = 1;
-    for (let i = 0; i < j; i++) { o[i] = k.bridge_surv(S[i][p], J ? S[i + 1][p] * exp(-J[i][p]) : S[i + 1][p], g.B, side, max(v[i](p), 1e-30)); a *= o[i][0]; if (J && !(side * (g.B - S[i + 1][p]) > 0)) a = 0; }
+    for (let i = 0; i < j; i++) { o[i] = k.bridge_surv(S[i][p], J ? S[i + 1][p] * exp(-J[i][p]) : S[i + 1][p], B, side, max(v[i](p), 1e-30)); a *= o[i][0]; if (J && !(side * (B - S[i + 1][p]) > 0)) a = 0; }
     alive[p] = a; const f = into_ ? 1 - a : a; w[p] = y[p] * f; dS[j][p] += on[p] * f;
     if (y[p]) for (let i = 0; i < j; i++) if (o[i][0] > 1e-14) { const rest = (into_ ? -1 : 1) * y[p] * a / o[i][0]; dS[i][p] += rest * o[i][1]; dS[i + 1][p] += rest * o[i][2]; dvar[i][p] = rest * o[i][3]; }
   }
-  return {y: w, dS, dvar, alive, plain: y};
+  return {y: w, dS: sabr ? null : dS, dvar, alive, plain: y};
 }
 
 // One reverse sweep over each path: d(payoff) in S0, r, T and every model parameter.
@@ -1176,6 +1191,7 @@ export function reweight(values, cdfs, bins = 64, rounds = 200) {
 // The book on paths reweighted so that S is lognormal with volatility vol at every leg's expiry. The paths stay as they
 // were drawn, so what depends on the way there still follows the deck's own model.
 export function reweighted(deck, sim, vol, bins = 1024) {
+  if (deck.model.kind === 'sabr' && sim.v) sim.var ??= sabrVariance(deck.model, sim.t, sim.v);    // the GPU gives the volatilities
   const {model: m, legs, mc} = deck, {t, S} = sim, {r, q, S0} = m, N = S[0].length, dr = new Draws(N, mc.seed), expiries = [...new Set(legs.map(g => g.T))].sort((a, b) => a - b), last = expiries.at(-1);
   const w = reweight(expiries.map(T => S[index(t, T)]), expiries.map(T => s => k.bs_digital(S0, s, T, r, q, vol, -1)[0] * exp(r * T)), bins), under = y => { let s = 0; for (let p = 0; p < N; p++) s += w[p] * y[p]; return s; };
   const out = {vol, effective: 1 / under(w), drift: under(S[index(t, last)]) * exp((q - r) * last) / S0 - 1, legs: {}, w};
@@ -1231,14 +1247,15 @@ export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}),
   const {lo: from, hi: to} = round(lo, hi, 10), low = max(from, rate && m.kind !== 'cir' ? -1 : 1e-3 * ax.at), across = n => Array.from({length: n}, (_, i) => low + (to - low) * i / (n - 1)), x = across(points);
   const out = {axis: ax.name, at: ax.at, x, lo: from, hi: to, legs: {}};
   const curve = g => {
-    const formula = closed(m, g, assets, deck.corr), sim = !formula && !VANILLA.has(g.kind) && !rate, n = sim ? o.simulated : formula && FOURIER.has(m.kind) ? (points - 1) / o.fourier + 1 : points, at_ = across(n);
+    const formula = closed(m, g, assets, deck.corr), sim = !formula && !rate && (!VANILLA.has(g.kind) || m.kind === 'sabr'), n = sim ? o.simulated : formula && FOURIER.has(m.kind) ? (points - 1) / o.fourier + 1 : points, dead = s => 'B' in g && (g.barrier[0] === 'u' ? s >= g.B : s <= g.B);
+    const at_ = sim && 'B' in g ? [...across(n).filter(s => !dead(s)), g.B, ...x.filter(s => dead(s) && s !== g.B)].sort((a, b) => a - b) : across(n);    // beyond a barrier the value is a formula: only the live side is simulated
     const got = m.kind === 'cir' && g.tau ? at_.map(pdeRates(m, g, o.nx, o.nt, to).read) : !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2).legs[g.name]; });
     if (m.kind === 'basket') { const B = assets.reduce((c, a) => c + a.w * a.S0, 0); for (const r of got) r.Delta = assets.reduce((c, a, i) => c + (r['Delta' + (i + 1)] ?? (i ? NaN : r.Delta)) * a.S0 / B, 0); }    // along the axis every asset moves together
     const h = (to - low) / (n - 1);
     return Object.fromEntries(NAMES.map(k_ => {
       const v = got.map(r => r[k_] ?? NaN); if (n === points) return [k_, v];
       if (!sim) return [k_, x.map(s => at(at_, v, s, h, 0))];
-      return [k_, x.map((_, i) => { const s = i * (n - 1) / (points - 1), j = min(n - 2, Math.trunc(s)), f = s - j; return v[j] * (1 - f) + v[j + 1] * f; })];
+      let j = 0; return [k_, x.map(s => { while (j < at_.length - 2 && at_[j + 1] <= s) j++; const f = (s - at_[j]) / (at_[j + 1] - at_[j]); return f <= 0 ? v[j] : f >= 1 ? v[j + 1] : v[j] * (1 - f) + v[j + 1] * f; })];
     }));
   };
   for (const g of legs) {

@@ -204,9 +204,10 @@ def check(deck: dict, pairs: list) -> None:
         if len({g["T"] for g in legs}) > 1:
             raise Refused(".model sabr: every leg must have the same T (each expiry has its own forward and smile)")
         for g in legs:
-            if "B" in g or g["kind"].startswith("lookback") or g["ex"] != "european":
-                what = "a barrier" if "B" in g else "a lookback" if g["kind"].startswith("lookback") else "early exercise"
-                raise Refused(f"{g['name']}: {what} is unsupported under sabr")
+            if g["ex"] != "european":
+                raise Refused(f"{g['name']}: early exercise is unsupported under sabr")
+            if g.get("rebate"):
+                raise Refused(f"{g['name']}: rebates are unsupported under sabr")
     if kind in ("merton", "kou"):
         for g in legs:
             if g.get("rebate"):
@@ -1094,13 +1095,13 @@ def simulate(m: dict, t: np.ndarray, dr: Draws, scheme: str = "") -> dict:
         out["v"], out["var"] = v, (np.maximum(v[:-1], 0) + np.maximum(v[1:], 0)) / 2 * dts[:, None]
     elif kind == "sabr":    # the forward to the deck's one expiry
         S[0] *= math.exp((r - q) * t[-1])
-        a, rho = np.full(dr.N, m["alpha"]), m["rho"]
+        a, rho, var = np.full(dr.N, m["alpha"]), m["rho"], np.empty((n, dr.N))
         for i in range(n):
-            zf = rho * z[0, i] + math.sqrt(1 - rho * rho) * z[1, i]
-            o = k.sabr_step(S[i], a, m["beta"], m["nu"], dts[i], zf, z[0, i])
+            o = k.sabr_step(S[i], a, m["beta"], m["nu"], rho, dts[i], z[1, i], z[0, i])
+            var[i] = k.sabr_tv(a, o[1], m["S0"] * math.exp((r - q) * (t[-1] - (t[i] + t[i + 1]) / 2)), m["beta"], dts[i])[0]
             S[i + 1], a = o[0], o[1]
         S *= np.exp(-(r - q) * (t[-1] - t))[:, None]
-        out["var"] = None
+        out["var"] = var
     else:
         comp = (k.merton_comp(m["lambda"], m["muJ"], m["sigmaJ"]) if kind == "merton" else k.kou_comp(m["lambda"], m["p"], m["eta1"], m["eta2"]))[0]
         J = np.empty((n, dr.N))
@@ -1138,7 +1139,10 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
         A = S[ids].mean(axis=0) if leg["avg"] == "arith" else np.exp(np.log(S[ids]).mean(axis=0))
         on = D * phi * (phi * (A - leg["K"]) > 0)
         return {"y": on * (A - leg["K"]), "dS": {i: on / M * (1 if leg["avg"] == "arith" else A / S[i]) for i in ids}, "dvar": {}}
-    var = sim["var"]
+    var, sabr = sim["var"], m["kind"] == "sabr"
+    if sabr:    # the bridges run in SABR's own coordinate, whose exponential stands in for S; no pathwise Greeks come from it
+        on_line = lambda s: np.exp(k.sabr_x(s, m["S0"], m["beta"])[0])
+        S = on_line(S) if "B" in leg or what.startswith("lookback") else S
     if what.startswith("lookback"):
         if var is None:
             raise Refused(f"{leg['name']}: lookbacks are unsupported under {m['kind']}")
@@ -1153,6 +1157,8 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
             better = side * e > side * best
             best, where = np.where(better, e, best), np.where(better, i, where)
             parts.append(o)
+        if sabr:
+            best = k.sabr_S(np.log(best), m["S0"], m["beta"])[0]
         if leg.get("K"):
             on = D * phi * (phi * (best - leg["K"]) > 0)
             y = on * (best - leg["K"])
@@ -1165,7 +1171,7 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
             dS[i] = dS.get(i, 0) + w * o[1]
             dS[i + 1] = dS.get(i + 1, 0) + w * o[2]
             dvar[i] = w * o[3]
-        return {"y": y, "dS": dS, "dvar": dvar}
+        return {"y": y, "dS": None if sabr else dS, "dvar": dvar}
     on = D * phi * (phi * (ST - leg["K"]) > 0)
     y = on * (ST - leg["K"])
     if "B" not in leg:
@@ -1174,11 +1180,11 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
         raise Refused(f"{leg['name']}: Monte Carlo has no rebates (the closed form and the PDE do)")
     if var is None:
         raise Refused(f"{leg['name']}: barriers are unsupported under {m['kind']}")
-    side, alive, parts = 1.0 if leg["barrier"][0] == "u" else -1.0, np.ones(dr.N), []
+    side, alive, parts, B = 1.0 if leg["barrier"][0] == "u" else -1.0, np.ones(dr.N), [], on_line(leg["B"]) if sabr else leg["B"]
     for i in range(j):
         end = S[i + 1] if sim["J"] is None else S[i + 1] * np.exp(-sim["J"][i])
-        o = k.bridge_surv(S[i], end, leg["B"], side, np.maximum(np.broadcast_to(var[i], dr.N), 1e-30))
-        alive = alive * o[0] * (1 if sim["J"] is None else side * (leg["B"] - S[i + 1]) > 0)
+        o = k.bridge_surv(S[i], end, B, side, np.maximum(np.broadcast_to(var[i], dr.N), 1e-30))
+        alive = alive * o[0] * (1 if sim["J"] is None else side * (B - S[i + 1]) > 0)
         parts.append(o)
     knocked_in = leg["barrier"].endswith("in")
     w, sign = (1 - alive, -1.0) if knocked_in else (alive, 1.0)
@@ -1188,7 +1194,7 @@ def value(m: dict, leg: dict, sim: dict, dr: Draws) -> dict:
         dS[i] = dS.get(i, 0) + rest * o[1]
         dS[i + 1] = dS.get(i + 1, 0) + rest * o[2]
         dvar[i] = rest * o[3]
-    return {"y": y * w, "dS": dS, "dvar": dvar, "alive": alive, "plain": y}
+    return {"y": y * w, "dS": None if sabr else dS, "dvar": dvar, "alive": alive, "plain": y}
 
 
 def adjoint(m: dict, leg: dict, sim: dict, val: dict) -> dict:

@@ -138,7 +138,10 @@ function check(deck, pairs) {
   if (kind === 'sabr') {
     if (!(m.beta >= 0 && m.beta <= 1)) no(`.model sabr: beta must be in [0, 1], not ${m.beta}`);
     if (new Set(legs.map(g => g.T)).size > 1) no('.model sabr: every leg must have the same T (each expiry has its own forward and smile)');
-    for (const g of legs) if ('B' in g || g.kind.startsWith('lookback') || g.ex !== 'european') no(`${g.name}: ${'B' in g ? 'a barrier' : g.kind.startsWith('lookback') ? 'a lookback' : 'early exercise'} is unsupported under sabr`);
+    for (const g of legs) {
+      if (g.ex !== 'european') no(`${g.name}: early exercise is unsupported under sabr`);
+      if (g.rebate) no(`${g.name}: rebates are unsupported under sabr`);
+    }
   }
   if (kind === 'merton' || kind === 'kou') for (const g of legs) {
     if (g.rebate) no(`${g.name}: rebates are unsupported under ${kind}`);

@@ -20,7 +20,7 @@ REFUSED = {
     GBM + "A 1 chooser K=100 T=1": "unsupported payoff 'chooser'", GBM + "A 1 zcb T=1": "zcb is unsupported under gbm", GBM + "A 1 call K=100 T=1 barrier=up-out B=90": "wrong side of S0",
     GBM + "A 1 call K=100 T=1 barrier=up-out": "needs the barrier level B", GBM + "A 1 put K=100 T=1 ex=american barrier=down-in B=90": "early exercise of a knock-in",
     GBM + CALL + "\n.broker nyse": "unknown card '.broker'", GBM + CALL + "\n.mc paths=100": "multiple of 64", GBM + CALL + "\n.calibrate heston": "needs .quote cards",
-    SABR + "A 1 call K=100 T=1 barrier=up-out B=120": "a barrier is unsupported under sabr", SABR + "A 1 put K=100 T=1 ex=american": "early exercise is unsupported under sabr",
+    SABR + "A 1 call K=100 T=1 barrier=up-out B=120 rebate=2": "rebates are unsupported under sabr", SABR + "A 1 put K=100 T=1 ex=american": "early exercise is unsupported under sabr",
     SABR + "A 1 call K=100 T=1\nB 1 call K=100 T=2": "same T", HESTON.replace("-0.7", "-1") + CALL: "rho must be inside (-1, 1)",
     BASKET + ".corr X Y 0.9\n.corr Y Z 0.9\n.corr X Z -0.9\nA 1 basket-call K=290 T=1": "not positive semidefinite (eigenvalue -0.8", BASKET + ".corr X Y 1.2\nA 1 basket-call K=290 T=1": "outside [-1, 1]",
 }

@@ -58,8 +58,11 @@ one("merton_beyond", "y muj sigj side", [""])
 one("kou_beyond", "y eta1 eta2 side", [""])
 one("merton_J", "n muj sigj zj", ["", "muj", "sigj"])
 one("jump_step", "S r q sigma comp dt z J", ["", "S", "r", "q", "sigma", "comp", "dt", "J"])
-bundle("sabr_step", "F a beta nu dt z za",
-       ("sabr_F", "F a beta dt z", [""]), ("sabr_a", "a nu dt za", [""]))
+bundle("sabr_step", "F a beta nu rho dt z za",
+       ("sabr_F", "F a beta nu rho dt z za", [""]), ("sabr_a", "a nu dt za", [""]))
+one("sabr_x", "S Sref beta", [""])
+one("sabr_S", "x Sref beta", [""])
+one("sabr_tv", "a an F beta dt", [""])
 OU = "kappa sigma dt"
 bundle("ou_step", "x kappa theta sigma dt", ("ou_mean", "x kappa theta dt", [""]), ("ou_sd", OU, [""]),
        ("ou_Imean", "x kappa theta dt", [""]), ("ou_Ivar", OU, [""]), ("ou_cov", OU, [""]))

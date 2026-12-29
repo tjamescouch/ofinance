@@ -861,36 +861,116 @@ export function jump_step(S, r, q, sigma, comp, dt, z, J) {
   return [t12, t11, t14, t18, t25, t18, t35, t12];
 }
 
-export function sabr_step(F, a, beta, nu, dt, z, za) {
-  const t0 = Math.log(F);
-  const t1 = t0 * beta;
-  const t2 = Math.exp(t1);
-  const t3 = t2 * a;
-  const t4 = Math.sqrt(dt);
-  const t5 = t3 * t4;
-  const t6 = t5 * z;
-  const t7 = t6 + F;
-  const t8 = t3 * 0.5;
-  const t9 = 1.0 / F;
-  const t10 = t9 * beta;
-  const t11 = t2 * t10;
-  const t12 = t11 * a;
-  const t13 = t8 * t12;
+export function sabr_step(F, a, beta, nu, rho, dt, z, za) {
+  const t0 = 1e-08 < F ? 1 : 0;
+  const t1 = Math.log(F);
+  const t2 = t1 * beta;
+  const t3 = Math.exp(t2);
+  const t4 = a * rho;
+  const t5 = Math.sqrt(dt);
+  const t6 = t5 * za;
+  const t7 = 0.5 * nu;
+  const t8 = t7 * dt;
+  const t9 = t6 - t8;
+  const t10 = t4 * t9;
+  const t11 = t5 * nu;
+  const t12 = t11 * za;
+  const t13 = t7 * nu;
   const t14 = t13 * dt;
-  const t15 = z * z;
-  const t16 = t15 - 1.0;
-  const t17 = t14 * t16;
-  const t18 = t7 + t17;
-  const t19 = Math.max(1e-08, t18);
-  const t20 = t4 * nu;
-  const t21 = t20 * za;
-  const t22 = 0.5 * nu;
-  const t23 = t22 * nu;
-  const t24 = t23 * dt;
-  const t25 = t21 - t24;
-  const t26 = Math.exp(t25);
-  const t27 = t26 * a;
-  return [t19, t27];
+  const t15 = t12 - t14;
+  const t16 = t15 * t15;
+  const t17 = t16 < 0.0001 ? 1 : 0;
+  const t18 = t15 / 2.0;
+  const t19 = t15 / 3.0;
+  const t20 = t15 / 4.0;
+  const t21 = t15 / 5.0;
+  const t22 = t15 / 6.0;
+  const t23 = 1.0 + t22;
+  const t24 = t21 * t23;
+  const t25 = 1.0 + t24;
+  const t26 = t20 * t25;
+  const t27 = 1.0 + t26;
+  const t28 = t19 * t27;
+  const t29 = 1.0 + t28;
+  const t30 = t18 * t29;
+  const t31 = 1.0 + t30;
+  const t32 = t17 * t31;
+  const t33 = 1.0 - t17;
+  const t34 = Math.exp(t15);
+  const t35 = t34 - 1.0;
+  const t36 = t33 * t35;
+  const t37 = t15 + t17;
+  const t38 = t36 / t37;
+  const t39 = t32 + t38;
+  const t40 = t10 * t39;
+  const t41 = rho * rho;
+  const t42 = 1.0 - t41;
+  const t43 = a * a;
+  const t44 = t34 * a;
+  const t45 = t44 * t44;
+  const t46 = t43 + t45;
+  const t47 = 0.5 * t46;
+  const t48 = t47 * dt;
+  const t49 = t42 * t48;
+  const t50 = Math.sqrt(t49);
+  const t51 = t50 * z;
+  const t52 = t40 + t51;
+  const t53 = t3 * t52;
+  const t54 = t3 * 0.5;
+  const t55 = 1.0 / F;
+  const t56 = t55 * beta;
+  const t57 = t56 * t3;
+  const t58 = t54 * t57;
+  const t59 = t52 * t52;
+  const t60 = t59 - t48;
+  const t61 = t58 * t60;
+  const t62 = t53 + t61;
+  const t63 = t62 * t0;
+  const t64 = t63 + F;
+  const t65 = Math.max(1e-08, t64);
+  return [t65, t44];
+}
+
+export function sabr_x(S, Sref, beta) {
+  const t0 = 1.0 - beta;
+  const t1 = Math.max(t0, 1e-06);
+  const t2 = S / Sref;
+  const t3 = Math.log(t2);
+  const t4 = t1 * t3;
+  const t5 = Math.exp(t4);
+  const t6 = t5 - 1.0;
+  const t7 = t6 / t1;
+  return [t7];
+}
+
+export function sabr_S(x, Sref, beta) {
+  const t0 = 1.0 - beta;
+  const t1 = Math.max(t0, 1e-06);
+  const t2 = t1 * x;
+  const t3 = t2 + 1.0;
+  const t4 = Math.max(t3, 1e-300);
+  const t5 = Math.log(t4);
+  const t6 = t5 / t1;
+  const t7 = Math.exp(t6);
+  const t8 = t7 * Sref;
+  return [t8];
+}
+
+export function sabr_tv(a, an, F, beta, dt) {
+  const t0 = a * a;
+  const t1 = an * an;
+  const t2 = t0 + t1;
+  const t3 = 0.5 * t2;
+  const t4 = t3 * dt;
+  const t5 = 1.0 - beta;
+  const t6 = Math.max(t5, 1e-06);
+  const t7 = 2.0 * t6;
+  const t8 = Math.log(F);
+  const t9 = t7 * t8;
+  const t10 = -t9;
+  const t11 = Math.exp(t10);
+  const t12 = t4 * t11;
+  return [t12];
 }
 
 export function ou_step(x, kappa, theta, sigma, dt) {

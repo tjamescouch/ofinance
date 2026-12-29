@@ -116,8 +116,24 @@ jump_step(S, r, q, sigma, comp, dt, z, J) =
   S * exp((r - q - comp - 0.5 * sigma * sigma) * dt + sigma * sqrt(dt) * z + J)
 
 sabr_a(a, nu, dt, z) = a * exp(sqrt(dt) * nu * z - 0.5 * nu * nu * dt)
-sabr_F(F, a, beta, dt, z) =
-  max(1e-8, F + sabr_sig(F, a, beta) * sqrt(dt) * z + sabr_mil(F, a, beta) * dt * (z * z - 1.0))
+-- (e^y - 1) / y, by its series where the difference would lose digits.
+grow(y) = near * (1.0 + y / 2.0 * (1.0 + y / 3.0 * (1.0 + y / 4.0 * (1.0 + y / 5.0 * (1.0 + y / 6.0))))) + (1.0 - near) * (exp(y) - 1.0) / (y + near)
+  where near = (y * y < 1e-4)
+-- The integral of a dW over the step, given that a goes to an: rho (an - a) / nu is known, the rest is normal.
+sabr_M(a, nu, rho, dt, z, za) =
+  rho * a * (sqrt(dt) * za - 0.5 * nu * dt) * grow(sqrt(dt) * nu * za - 0.5 * nu * nu * dt) + sqrt((1.0 - rho * rho) * sabr_V(a, nu, dt, za)) * z
+sabr_V(a, nu, dt, za) = 0.5 * (a * a + an * an) * dt
+  where an = sabr_a(a, nu, dt, za)
+-- Milstein in that integral. Zero absorbs: below beta = 1/2 the second term is unbounded there and would throw a path back up.
+sabr_F(F, a, beta, nu, rho, dt, z, za) =
+  max(1e-8, F + (F > 1e-8) * (sabr_sig(F, 1.0, beta) * m + sabr_mil(F, 1.0, beta) * (m * m - sabr_V(a, nu, dt, za))))
+  where m = sabr_M(a, nu, rho, dt, z, za)
+-- The coordinate in which SABR's noise no longer depends on the level (log S at beta = 1), the way back, and the
+-- variance there of one step from a to an, for a spot whose forward would start at F. Bridges are drawn in it.
+sabr_c(beta) = max(1.0 - beta, 1e-6)
+sabr_x(S, Sref, beta) = (exp(sabr_c(beta) * log(S / Sref)) - 1.0) / sabr_c(beta)
+sabr_S(x, Sref, beta) = Sref * exp(log(max(1.0 + sabr_c(beta) * x, 1e-300)) / sabr_c(beta))
+sabr_tv(a, an, F, beta, dt) = 0.5 * (a * a + an * an) * dt * exp(0.0 - 2.0 * sabr_c(beta) * log(F))
 
 -- Vasicek and Hull-White: the exact joint step of x and of its integral over the step.
 ou_mean(x, kappa, theta, dt) = theta + (x - theta) * exp(0.0 - kappa * dt)
