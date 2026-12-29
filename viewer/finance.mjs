@@ -734,35 +734,53 @@ export function ksDistance(sample, fp) {
   return worst;
 }
 
-function basis(s, v, o) {    // Laguerre polynomials of the spot, and the variance beside them
+function basis(s, e, v, o) {    // Laguerre polynomials of the spot, a European price, and the variance beside them
   o[0] = 1; o[1] = 1 - s; for (let n = 1; n < 4; n++) o[n + 1] = ((2 * n + 1 - s) * o[n] - n * o[n - 1]) / (n + 1);
-  if (v !== undefined) { o[5] = v; o[6] = v * v; o[7] = v * o[1]; o[8] = v * o[2]; }
-  return o;
+  o[5] = e;
+  if (v !== undefined) { o[6] = v; o[7] = v * v; o[8] = v * o[1]; o[9] = v * o[2]; o[10] = v * e; o[11] = o[1] * e; }
+}
+
+// A volatility for Black-Scholes that roughly prices the rest of the option's life, as a function of S and the variance.
+// It only has to give the regression a good shape to scale: under GBM it is exact, elsewhere the fit makes up the difference.
+function guide(m, tau) {
+  const {kind, sigma} = m;
+  if (kind === 'heston') { const kt = max(m.kappa * tau, 1e-12), w = -Math.expm1(-kt) / kt; return (_, v) => sqrt(max(m.theta + (v - m.theta) * w, 1e-8)); }    // the mean variance still to come
+  if (kind === 'cev') return s => sigma * (s / m.S0) ** (m.beta - 1);
+  const all = kind === 'merton' ? sqrt(sigma ** 2 + m.lambda * (m.muJ ** 2 + m.sigmaJ ** 2)) : kind === 'kou' ? sqrt(sigma ** 2 + 2 * m.lambda * (m.p / m.eta1 ** 2 + (1 - m.p) / m.eta2 ** 2)) : sigma;
+  return () => all;
 }
 
 export function lsm(m, g, steps, N, seed) {
   if (m.kind === 'sabr' || 'B' in g) return {refused: `${g.name}: least-squares Monte Carlo is unsupported here`};
-  const {T, K} = g, {r, q, S0} = m, phi = phiOf(g), M = g.ex === 'bermudan' ? Math.trunc(g.dates) : 50, sub = ['cev', 'heston'].includes(m.kind) ? max(1, Math.ceil(steps / M)) : 1;
-  const t = Array.from({length: M * sub + 1}, (_, i) => T * i / (M * sub)), rules = [], heston = m.kind === 'heston', gbm = m.kind === 'gbm', nb = heston ? 9 : gbm ? 6 : 5, o = zeros(nb), d1 = exp(-r * T / M);
-  let S, cash, stop;
+  const {T, K} = g, {r, q, S0} = m, phi = phiOf(g), M = g.ex === 'bermudan' ? Math.trunc(g.dates) : 50, sub = ['cev', 'heston'].includes(m.kind) ? max(1, Math.ceil(steps / M)) : 1, back = exp(-(r - q) * T / M);
+  const t = Array.from({length: M * sub + 1}, (_, i) => T * i / (M * sub)), rules = [], heston = m.kind === 'heston', gbm = m.kind === 'gbm', nb = heston ? 12 : 6, nc = nb + 4, o = zeros(nc), d1 = exp(-r * T / M);
+  let S, cash, held, stop;    // held: S at the exercise date, discounted
   for (const run of [0, 1]) {
     const sim = simulate(m, t, new Draws(N, seed + 7919 * (1 - run)));
-    S = Array.from({length: M + 1}, (_, i) => sim.S[i * sub]); cash = S[M].map(s => max(phi * (s - K), 0)); stop = new Int32Array(N).fill(M);
+    S = Array.from({length: M + 1}, (_, i) => sim.S[i * sub]); cash = S[M].map(s => max(phi * (s - K), 0)); held = S[M].slice(); stop = new Int32Array(N).fill(M);
     for (let j = M - 1; j > 0; j--) {
       const s = S[j], v = heston ? sim.v[j * sub] : null;
-      for (let p = 0; p < N; p++) cash[p] *= d1;
-      const eu = gbm ? s.map(x => phi * (x - K) > 0 ? k.bs_pd(x, K, T * (M - j) / M, r, q, m.sigma, phi)[0] : 0) : null;    // waiting is worth the European price at least: a floor for the rule, and its best regressor
-      const row = p => { basis(s[p] / K, v ? v[p] / m.theta : undefined, o); if (eu) o[5] = eu[p] / K; };
+      for (let p = 0; p < N; p++) { cash[p] *= d1; held[p] *= back; }
+      const tau = T * (M - j) / M, vol = guide(m, tau), eu = s.map((x, p) => phi * (x - K) > 0 ? k.bs_pd(x, K, tau, r, q, vol(x, v ? v[p] : 0), phi)[0] : 0);
+      const row = p => basis(s[p] / K, eu[p] / K, v ? v[p] / m.theta : undefined, o);
       if (!run) {
-        const A = Array.from({length: nb}, () => zeros(nb)), b = zeros(nb); let count = 0;
-        for (let p = 0; p < N; p++) if (phi * (s[p] - K) > 0) { count++; row(p); for (let a = 0; a < nb; a++) { b[a] += o[a] * cash[p]; for (let c = 0; c < nb; c++) A[a][c] += o[a] * o[c]; } }
+        const A = Array.from({length: nc}, () => zeros(nc)), b = zeros(nc); let count = 0;
+        for (let p = 0; p < N; p++) if (phi * (s[p] - K) > 0) {
+          count++; row(p); const noise = (held[p] - s[p]) / K; for (let a = 0; a < 4; a++) o[nb + a] = noise * o[a < 3 ? a : 5];
+          for (let a = 0; a < nc; a++) { const x = o[a], R = A[a]; b[a] += x * cash[p]; for (let c = a; c < nc; c++) R[c] += x * o[c]; }
+        }
+        for (let a = 0; a < nc; a++) for (let c = 0; c < a; c++) A[a][c] = A[c][a];
         rules[j] = count > 200 ? solveSym(A, b) : null;
       }
-      if (rules[j]) for (let p = 0; p < N; p++) { const pay = phi * (s[p] - K); if (pay <= 0) continue; row(p); let c = 0; for (let a = 0; a < nb; a++) c += rules[j][a] * o[a]; if (pay > c && !(eu && pay <= eu[p])) { cash[p] = pay; stop[p] = j; } }
+      if (rules[j]) for (let p = 0; p < N; p++) {
+        const pay = phi * (s[p] - K); if (pay <= 0) continue;
+        row(p); let c = 0; for (let a = 0; a < nb; a++) c += rules[j][a] * o[a];
+        if (pay > c && !(gbm && pay <= eu[p])) { cash[p] = pay; held[p] = s[p]; stop[p] = j; }    // under GBM waiting is worth the European price at least
+      }
     }
     for (let p = 0; p < N; p++) cash[p] *= d1;
   }
-  const D = exp(-r * T), ctl = [S[M].map(s => s * D - S0 * exp(-q * T))], eu = closed(m, {...g, ex: 'european'}), at_ = fillN(N, p => S[stop[p]][p]);
+  const D = exp(-r * T), ctl = [S[M].map(s => s * D - S0 * exp(-q * T))], plain = {...g, ex: 'european'}, eu = closed(m, plain) ?? pde(m, plain), at_ = fillN(N, p => S[stop[p]][p]);
   if (eu) ctl.push(S[M].map(s => D * max(phi * (s - K), 0) - eu.PV));
   ctl.push(at_.map((s, p) => s * exp(-(r - q) * stop[p] * T / M) - S0));
   const [PV, se] = estimate(cash, ctl), res = {PV: max(PV, phi * (S0 - K)), se, dates: M, y: cash};

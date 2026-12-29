@@ -1258,8 +1258,27 @@ def laguerre(s: np.ndarray, d: int = 4) -> list:
     return out
 
 
+def guide(m: dict, s, v, tau: float):
+    """A volatility for Black-Scholes that roughly prices the rest of the option's life. It only has to give the regression a good
+    shape to scale: under GBM it is exact, elsewhere the fitted rule makes up the difference."""
+    kind = m["kind"]
+    if kind == "heston":    # the mean variance still to come
+        kt = max(m["kappa"] * tau, 1e-12)
+        return np.sqrt(np.maximum(m["theta"] + (v - m["theta"]) * (-math.expm1(-kt) / kt), 1e-8))
+    if kind == "cev":
+        return m["sigma"] * (s / m["S0"]) ** (m["beta"] - 1)
+    if kind == "merton":
+        return math.sqrt(m["sigma"] ** 2 + m["lambda"] * (m["muJ"] ** 2 + m["sigmaJ"] ** 2))
+    if kind == "kou":
+        return math.sqrt(m["sigma"] ** 2 + 2 * m["lambda"] * (m["p"] / m["eta1"] ** 2 + (1 - m["p"]) / m["eta2"] ** 2))
+    return m["sigma"]
+
+
 def lsm(m: dict, leg: dict, steps: int, N: int, seed: int) -> dict:
-    """Longstaff-Schwartz: the exercise rule is fitted on one set of paths and valued on another, so the price is biased low, never high."""
+    """Longstaff-Schwartz: the exercise rule is fitted on one set of paths and valued on another, so the price is biased low, never high.
+
+    The regression also carries S at the exercise date, discounted, less S now. That is a martingale difference: it averages
+    zero whatever is known now, so it takes noise out of the fit and leaves the continuation value alone."""
     if m["kind"] == "sabr" or "B" in leg:
         return {"refused": f"{leg['name']}: least-squares Monte Carlo is unsupported here", "paths": np.full(N, np.nan)}
     T, K, r, phi = leg["T"], leg["K"], m["r"], phi_of(leg)
@@ -1267,36 +1286,38 @@ def lsm(m: dict, leg: dict, steps: int, N: int, seed: int) -> dict:
     dates = T * np.arange(1, M + 1) / M
     sub = max(1, math.ceil(steps / M)) if m["kind"] in ("cev", "heston") else 1
     t = np.r_[0.0, (T * np.arange(1, M * sub + 1) / (M * sub))]
-    rules = [None] * M
+    rules, back = [None] * M, math.exp(-(r - m["q"]) * T / M)
     for run in (0, 1):
         sim = simulate(m, t, Draws(N, seed + 7919 * (1 - run)))
         S = sim["S"][::sub]
-        cash = np.maximum(phi * (S[M] - K), 0)
+        cash, held = np.maximum(phi * (S[M] - K), 0), S[M].copy()    # held: S at the exercise date, discounted
         ex_at = np.full(N, M)
         for j in range(M - 1, 0, -1):
-            cash = cash * math.exp(-r * T / M)
+            cash, held = cash * math.exp(-r * T / M), held * back
             pay = phi * (S[j] - K)
-            itm = pay > 0
-            basis = laguerre(S[j] / K)
+            itm = np.nonzero(pay > 0)[0]
+            if not len(itm):
+                continue
+            s, v = S[j][itm], sim["v"][::sub][j][itm] if m["kind"] == "heston" else None
+            tau = T * (M - j) / M
+            eu = k.bs_pd(s, K, tau, r, m["q"], guide(m, s, v, tau), phi)[0]
+            basis = laguerre(s / K) + [eu / K]
             if m["kind"] == "heston":
-                v = sim["v"][::sub][j] / m["theta"]
-                basis += [v, v * v, v * basis[1], v * basis[2]]
-            floor = -np.inf
-            if m["kind"] == "gbm":    # waiting is worth the European price at least: a floor for the rule, and its best regressor
-                floor = np.zeros(N)
-                floor[itm] = k.bs_pd(S[j][itm], K, T * (M - j) / M, r, m["q"], m["sigma"], phi)[0]
-                basis.append(floor / K)
-            basis = np.array(basis)
-            if run == 0:
-                if itm.sum() > 200:
-                    rules[j] = np.linalg.lstsq(basis[:, itm].T, cash[itm], rcond=1e-10)[0]
+                v = v / m["theta"]
+                basis += [v, v * v, v * basis[1], v * basis[2], v * basis[5], basis[1] * basis[5]]
+            if run == 0 and len(itm) > 200:
+                noise = (held[itm] - s) / K
+                rules[j] = np.linalg.lstsq(np.array(basis + [noise * basis[i] for i in (0, 1, 2, 5)]).T, cash[itm], rcond=1e-10)[0][:len(basis)]
             if rules[j] is not None:
-                go = itm & (pay > np.maximum(rules[j] @ basis, floor))
-                cash = np.where(go, pay, cash)
-                ex_at = np.where(go, j, ex_at)
+                wait = rules[j] @ np.array(basis)
+                if m["kind"] == "gbm":    # waiting is worth the European price at least
+                    wait = np.maximum(wait, eu)
+                go = itm[pay[itm] > wait]
+                cash[go], held[go], ex_at[go] = pay[go], S[j][go], j
         y = cash * math.exp(-r * T / M)
     ctl = [S[M] * math.exp(-r * T) - m["S0"] * math.exp(-m["q"] * T)]
-    eu = closed(m, {**leg, "ex": "european"})
+    plain = {**leg, "ex": "european"}
+    eu = closed(m, plain) or pde(m, plain)    # CEV has no closed price; the control also takes out most of its time-stepping error
     if eu:
         ctl.append(math.exp(-r * T) * np.maximum(phi * (S[M] - K), 0) - eu["PV"])
     # stopped at the exercise date, the discounted price is still a martingale: the best control there is
