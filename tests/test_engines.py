@@ -402,12 +402,12 @@ def test_cev_is_right_when_paths_reach_zero(beta, sigma, T):
     text = f".model cev S0=100 r=0.05 q=0.02 sigma={sigma} beta={beta}\nC 1 call K=100 T={T}\nL 1 put K=60 T={T}\nH 1 call K=140 T={T}\nD 1 digital-put K=60 T={T}\n"
     deck = f.parse(text)
     m, (gone, price) = deck["model"], cev_law(deck["model"], T)
-    out, theirs = f.price(deck), js.run({"x": {"do": "price", "deck": text}, "fp": {"do": "forward", "deck": text, "T": T}})
     drift, se = f.monte_carlo(deck)["martingale"]
-    assert abs(drift) < 4 * se
+    assert abs(drift) < 4 * se < 0.01
     ends = f.simulate(m, np.linspace(0, T, 65), f.Draws(65536, 1))["S"][-1]
     assert np.mean(ends < 1e-6 * 100) == pytest.approx(gone, abs=5e-3)
-    fp = f.fokker_planck(m, T)
+    out, fp = f.price(deck), f.fokker_planck(m, T)
+    theirs = js.run({"x": {"do": "price", "deck": text}, "fp": {"do": "forward", "deck": text, "T": T}})
     assert fp["zero"] == pytest.approx(gone, abs=3e-3) and fp["mass_error"] < 1e-6 and fp["lowest"] >= -1e-12
     assert theirs["fp"]["zero"] == pytest.approx(fp["zero"], abs=1e-9)
     for g in deck["legs"]:
@@ -430,6 +430,7 @@ def test_cev_greeks_when_paths_reach_zero(beta, sigma, T):
         want = {"Delta": (V(100 + a, sigma) - V(100 - a, sigma)) / (2 * a), "Gamma": (V(100 + a, sigma) - 2 * V(100, sigma) + V(100 - a, sigma)) / a**2, "Vega": (V(100, sigma + b) - V(100, sigma - b)) / (2 * b)}
         for name, v in want.items():
             r = got[g["name"]]
+            assert r[name + "_se"] < {"Delta": 0.01, "Gamma": 0.12, "Vega": 0.01}[name] * abs(v), (g["name"], name, r[name + "_se"], v)
             assert abs(r[name] - v) < 4 * r[name + "_se"] + 0.01 * abs(v) + {"Delta": 2e-3, "Gamma": 2e-5, "Vega": 0.1}[name], (g["name"], name, r[name], v)
 
 

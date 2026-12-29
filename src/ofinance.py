@@ -1475,23 +1475,27 @@ def smoothed(m: dict, leg: dict, sim: dict, mixed: dict | None) -> dict:
     return {"S0": D * a, "SS": D * aa, "sigma": D * b, "Ss": D * ab, "ss": D * bb}
 
 
-def bumped(m: dict, leg: dict, sim: dict, dr: Draws, near: dict, h: float = 0.05) -> dict:
+def bumped(m: dict, leg: dict, sim: dict, dr: Draws, near: dict) -> dict:
     """The Greeks of a CEV leg when paths reach zero, by central differences on the same draws. The derivative of a path dies with
     it at zero, and what the survivors carry instead sits in a few huge ones, so an average of derivatives does not settle.
 
     A path from S0 e^x at volatility sigma e^y is e^(y/c) times the one from S0 e^(x - y/c) at sigma, c = 1 - beta. So the paths
-    from S0 e^h and S0 e^-h give both orders in S0 and sigma; r, T and beta take a pair of their own each. near keeps them all."""
+    from S0 e^h and S0 e^-h give both orders in S0 and sigma; r, T and beta take a pair of their own each. near keeps them all.
+
+    h is wide because two such paths may part at zero for good, which costs a second difference a variance of order h^-3."""
     t, S0, sigma, c = sim["t"], m["S0"], m["sigma"], 1 - m["beta"]
+    h = 0.2 * min(1.0, sigma * math.sqrt(leg["T"]))
 
     def paths(name, side):
-        if (name, side) not in near:
+        key = (name, side, h if name == "S0" else 0)
+        if key not in near:
             if name == "S0":
-                near[name, side] = (m, simulate(m, t, dr, start=S0 * math.exp(side * h), z=sim["z"]))
+                near[key] = (m, simulate(m, t, dr, start=S0 * math.exp(side * h), z=sim["z"]))
             else:
                 size = {"r": 0.01, "beta": 0.1 * min(m["beta"], c), "T": 0.05}[name]
                 there = m if name == "T" else {**m, name: m[name] + side * size}
-                near[name, side] = (there, simulate(there, t * (1 + side * size) if name == "T" else t, dr, z=sim["z"]))
-        return near[name, side]
+                near[key] = (there, simulate(there, t * (1 + side * size) if name == "T" else t, dr, z=sim["z"]))
+        return near[key]
 
     def at(s, grow):
         got = sim if s == 0 else paths("S0", s)[1]

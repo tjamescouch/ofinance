@@ -921,9 +921,9 @@ function smoothed(m, g, sim, mixed) {
 // at zero, and what the survivors carry instead sits in a few huge ones, so an average of derivatives does not settle.
 // A path from S0 e^x at volatility sigma e^y is e^(y/c) times the one from S0 e^(x - y/c) at sigma, c = 1 - beta. So the paths
 // from S0 e^h and S0 e^-h give both orders in S0 and sigma; r, T and beta take a pair of their own each. near keeps them all.
-function bumped(m, g, sim, dr, near, h = 0.05) {
-  const {t} = sim, {S0, sigma} = m, c = 1 - m.beta, {N} = dr;
-  const paths = (name, side) => near[name + side] ??= (() => {
+function bumped(m, g, sim, dr, near) {
+  const {t} = sim, {S0, sigma} = m, c = 1 - m.beta, {N} = dr, h = 0.2 * min(1, sigma * sqrt(g.T));    // wide, because two such paths may part at zero for good, which costs a second difference a variance of order h^-3
+  const paths = (name, side) => near[name + side + (name === 'S0' ? h : '')] ??= (() => {
     if (name === 'S0') return [m, simulate(m, t, dr, '', S0 * exp(side * h), sim.z)];
     const size = {r: 0.01, beta: 0.1 * min(m.beta, c), T: 0.05}[name], there = name === 'T' ? m : {...m, [name]: m[name] + side * size};
     return [there, simulate(there, name === 'T' ? t.map(s => s * (1 + side * size)) : t, dr, '', S0, sim.z)];
