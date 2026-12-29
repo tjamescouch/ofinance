@@ -50,6 +50,14 @@ def test_a_dragged_american_put_is_solved_in_full_on_release(page):
     assert f"{f.pde(deck['model'], deck['legs'][0], deck['pde'])['PV']:.6g}"[:6] in page["dragged"][1]
 
 
+def test_paths_can_be_reweighted_to_another_volatility(page):
+    before, first, last, after = page["tilt"]
+    assert before["off"] and not first["off"] and after["off"] and page["tiltHidden"]
+    assert "Black–Scholes" in first["table"] and "of 65,536 equal paths" in first["status"]
+    assert first["value"].endswith("80% of the model's") and last["value"].endswith("110% of the model's")
+    assert last["table"] != first["table"] and after["table"] == before["table"]
+
+
 def test_every_view_draws(page):
     for name, v in page["views"].items():
         assert v["selected"] == "true", name

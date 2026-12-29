@@ -1604,6 +1604,21 @@ def reweight(values: list, targets: list, bins: int = 64, rounds: int = 200) -> 
     return w
 
 
+def reweighted(deck: dict, sim: dict, dr: Draws, vol: float, bins: int = 1024) -> dict:
+    """The book on paths reweighted so that S is lognormal with volatility vol at every leg's expiry. The paths stay as they
+    were drawn, so what depends on the way there still follows the deck's own model."""
+    m, legs, t, S = deck["model"], deck["legs"], sim["t"], sim["S"]
+    r, q, S0, expiries = m["r"], m["q"], m["S0"], sorted({g["T"] for g in legs})
+    cdf = lambda T: lambda s: float(k.bs_digital(S0, s, T, r, q, vol, -1.0)[0]) * math.exp(r * T)
+    w, last = reweight([S[index(t, T)] for T in expiries], [cdf(T) for T in expiries], bins), expiries[-1]
+    out = {"vol": vol, "effective": 1 / float(w @ w), "drift": float(w @ S[index(t, last)]) * math.exp((q - r) * last) / S0 - 1, "legs": {}}
+    for g in legs:
+        if g["ex"] == "european":
+            y = value(m, g, sim, dr)["y"]
+            out["legs"][g["name"]] = {"before": float(np.mean(y)), "PV": float(w @ y)}
+    return out
+
+
 # --- command line ------------------------------------------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
