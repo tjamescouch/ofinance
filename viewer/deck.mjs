@@ -142,7 +142,6 @@ function check(deck, pairs) {
   }
   if (kind === 'merton' || kind === 'kou') for (const g of legs) {
     if (g.rebate) no(`${g.name}: rebates are unsupported under ${kind}`);
-    if ('B' in g && g.ex !== 'european') no(`${g.name}: early exercise of a barrier option is unsupported under ${kind}`);
   }
   if ((kind === 'merton' || kind === 'kou') && m.lambda < 0) no(`.model ${kind}: lambda must not be negative`);
   if (kind === 'kou' && (m.eta1 <= 1 || m.p < 0 || m.p > 1)) no('.model kou: needs eta1 > 1 and p in [0, 1]');

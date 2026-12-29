@@ -36,14 +36,14 @@ def test_put_call_parity_of_closed_forms(model):
         assert legs["C"]["closed"][name] - legs["P"]["closed"][name] == pytest.approx(want[name], abs=1e-10), name
 
 
-@pytest.mark.parametrize("model", ["gbm", "cev"])
+@pytest.mark.parametrize("model", ["gbm", "cev", "merton", "kou"])
 def test_put_call_parity_of_the_pde(model):
     legs = book(MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\nF 1 forward K=95 T=1\n.mc paths=1024 steps=8")["legs"]
     for name in PRIMARY:
         assert legs["C"]["pde"][name] - legs["P"]["pde"][name] == pytest.approx(legs["F"]["pde"][name], abs=1e-10), name
 
 
-@pytest.mark.parametrize("model", ["gbm", "cev", "heston"])
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton", "kou"])
 def test_pde_and_monte_carlo_agree(model):
     legs = "A 1 call K=105 T=1\nB 1 put K=95 T=1\nC 1 call K=100 T=1 barrier=up-out B=130\nD 1 put K=100 T=1 barrier=down-in B=85\n"
     for name, r in book(MODELS[model] + legs)["legs"].items():
@@ -88,6 +88,55 @@ def test_pathwise_greeks_match_common_random_numbers_path_by_path():
         assert np.mean(gap < 1e-6 * max(1, np.abs(adj[name]).max())) > 0.998, name    # all but paths that cross the strike inside the bump
         other = f.value(m | {name: m[name] - h}, g, f.simulate(m | {name: m[name] - h}, t, f.Draws(4096, 2)), f.Draws(4096, 2))["y"]
         assert adj[name].var() < ((pay(**{name: m[name] + h}) - other) / (2 * h)).var() / 100
+
+
+@pytest.mark.parametrize("T", [0.02, 0.25, 1])
+@pytest.mark.parametrize("model", ["merton", "kou"])
+def test_the_jump_pde_against_fourier(model, T):
+    """Short expiries matter: there the grid is narrower than a jump."""
+    got = book(MODELS[model] + f"C 1 call K=98 T={T}\nP 1 put K=98 T={T}\nD 1 digital-call K=98 T={T}\n.mc paths=512 steps=4")["legs"]
+    for leg, r in got.items():
+        for name, want in r["closed"].items():
+            if name in r["pde"]:
+                assert r["pde"][name] == pytest.approx(want, rel=5e-4, abs=5e-4), (leg, name)
+
+
+@pytest.mark.parametrize("model", ["merton", "kou"])
+def test_early_exercise_and_barriers_under_jumps(model):
+    text = MODELS[model].replace("q=0.02", "q=0") + """E 1 put K=100 T=1
+A 1 put K=100 T=1 ex=american
+O 1 put K=100 T=1 ex=american barrier=up-out B=115
+F 1 put K=100 T=1 ex=american barrier=up-out B=5000
+C 1 call K=100 T=1
+N 1 call K=100 T=1 ex=american
+.mc paths=512 steps=4"""
+    here, there = book(text)["legs"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]
+    pv = {n: r["pde"]["PV"] for n, r in here.items()}
+    assert pv["E"] + 0.1 < pv["A"] and pv["O"] + 0.1 < pv["A"] and pv["F"] == pytest.approx(pv["A"], rel=5e-4)
+    assert pv["N"] == pytest.approx(pv["C"], rel=5e-4)    # without a dividend a call is never exercised early
+    for n, r in here.items():
+        for name in PRIMARY:
+            assert there[n]["pde"][name] == pytest.approx(r["pde"][name], rel=1e-7, abs=1e-7), (n, name)
+
+
+@pytest.mark.parametrize("card", ["vasicek r0=0.03 kappa=0.4 theta=0.045 sigma=0.012", "cir r0=0.03 kappa=0.4 theta=0.045 sigma=0.08", "hullwhite r0=0.03 kappa=0.1 sigma=0.01"])
+def test_the_short_rate_pde_and_its_greeks(card):
+    legs = "Z 1 zcb T=4\nC 1 bond-call K=0.87 T=1 tau=3\nP 1 bond-put K=0.87 T=1 tau=3\n.mc paths=65536 steps=64"
+    text = f".model {card}\n{legs}"
+    for r in book(text)["legs"].values():
+        for name, want in (r["closed"] or {}).items():
+            if name in r["pde"]:
+                assert r["pde"][name] == pytest.approx(want, rel=5e-4, abs=1e-5), name
+        assert abs(r["pde"]["PV"] - r["mc"]["PV"]) < 3 * r["mc"]["se"] + 1e-5
+    if card.startswith("cir"):
+        drawn = js.run({"x": {"do": "book", "deck": text, "points": 121}})["x"]["legs"]["C"]["Gamma"]
+        assert abs(drawn[0] - drawn[1]) < 0.02 * max(drawn)    # no spike beside r = 0
+    if card.startswith("cir"):    # no closed form, so its Greeks are held against differences of the price
+        deck = f.parse(text)
+        m, g = deck["model"], deck["legs"][1]
+        for key, name, h in (("r0", "Rho", 1e-4), ("sigma", "Vega", 1e-4)):
+            up, dn = (f.pde({**m, key: m[key] + s * h}, g)["PV"] for s in (1, -1))
+            assert f.pde(m, g)[name] == pytest.approx((up - dn) / (2 * h), rel=2e-3), name
 
 
 def test_early_exercise_is_worth_something_and_nothing_where_it_should_not_be():
@@ -235,7 +284,8 @@ def test_simulated_second_order_greeks_beyond_gbm(model):
 
 
 @pytest.mark.parametrize("card, K", [(".model gbm S0=100 r=0.05 q=0.02 sigma=0.2", 90), (".model cev S0=100 r=0.05 q=0 sigma=0.25 beta=0.5", 90),
-                                     (".model heston S0=100 r=0.05 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7", 100)])
+                                     (".model heston S0=100 r=0.05 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7", 100),
+                                     (".model merton S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 muJ=-0.1 sigmaJ=0.15", 100), (".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5", 100)])
 def test_the_fitted_exercise_rule_is_nearly_the_best_one_and_never_better(card, K):
     deck = f.parse(f"{card}\nA 1 put K={K} T=1 ex=bermudan dates=50")
     m, g = deck["model"], deck["legs"][0]

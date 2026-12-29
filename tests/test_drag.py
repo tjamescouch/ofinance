@@ -10,7 +10,9 @@ HESTON = ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5
 FAST = {    # one-dimensional grids and Fourier integrals: within 5e-4 of the full table, and of the diagram's highest value
     "american put": GBM + "A 1 put K=100 T=1 ex=american", "american call": GBM + "A 1 call K=110 T=0.25 ex=american", "bermudan": GBM + "A 1 put K=100 T=1 ex=bermudan dates=4",
     "cev american": CEV + "A 1 put K=95 T=1 ex=american", "cev knock-out": CEV + "A 1 call K=100 T=1 barrier=down-out B=80", "cev knock-in": CEV + "A 1 call K=100 T=1 barrier=up-in B=120 rebate=2",
-    "heston": HESTON + "A 1 call K=100 T=1", "heston, a month": HESTON + "A 1 put K=100 T=0.1", "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.15 lambda=0.4 muJ=-0.2 sigmaJ=0.1\nA 1 put K=85 T=0.25"}
+    "heston": HESTON + "A 1 call K=100 T=1", "heston, a month": HESTON + "A 1 put K=100 T=0.1", "merton": ".model merton S0=100 r=0.05 q=0.02 sigma=0.15 lambda=0.4 muJ=-0.2 sigmaJ=0.1\nA 1 put K=85 T=0.25",
+    "merton american": ".model merton S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 muJ=-0.1 sigmaJ=0.15\nA 1 put K=100 T=1 ex=american", "kou knock-out": ".model kou S0=100 r=0.05 q=0.02 sigma=0.2 lambda=0.5 p=0.4 eta1=10 eta2=5\nA 1 call K=100 T=1 barrier=up-out B=130",
+    "cir bond call": ".model cir r0=0.03 kappa=0.4 theta=0.045 sigma=0.08\nA 1 bond-call K=0.87 T=1 tau=3"}
 COARSE = {    # Heston's two-dimensional grid: within 5e-3
     "heston american": HESTON + "A 1 put K=100 T=1 ex=american", "heston knock-out": HESTON + "A 1 call K=100 T=1 barrier=down-out B=80", "heston knock-in": HESTON + "A 1 put K=100 T=1 barrier=down-in B=80"}
 

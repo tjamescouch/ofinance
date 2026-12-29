@@ -27,6 +27,7 @@ cev_mil(S, sigma, beta, Sref) = 0.5 * cev_sig(S, sigma, beta, Sref) * ('[S] cev_
 cir_mil(v, xi) = 0.5 * cir_sig(v, xi) * ('[v] cir_sig(v, xi))
 sabr_mil(F, a, beta) = 0.5 * sabr_sig(F, a, beta) * ('[F] sabr_sig(F, a, beta))
 
+ou_a(sigma) = 0.5 * sigma * sigma
 var_a(v, xi) = 0.5 * cir_sig(v, xi) * cir_sig(v, xi)
 
 -- 3. The Ito generator L f = mu f' + 0.5 sigma^2 f'' ---------------------------------------------
@@ -100,6 +101,16 @@ qe_var(v, vn, rho, dt) = 0.5 * dt * (1.0 - rho * rho) * (v + vn)
 -- Jumps: J is the sum of the step's log jumps, comp the compensator lambda E[e^J - 1].
 merton_comp(lam, muj, sigj) = lam * (exp(muj + 0.5 * sigj * sigj) - 1.0)
 kou_comp(lam, p, eta1, eta2) = lam * (p * eta1 / (eta1 - 1.0) + (1.0 - p) * eta2 / (eta2 + 1.0) - 1.0)
+-- E[max(y - J, 0)] for one log jump J: its second differences over a grid are the weights of the jump integral.
+merton_cdf(y, muj, sigj) = ncdf((y - muj) / sigj)
+merton_under(y, muj, sigj) = (y - muj) * merton_cdf(y, muj, sigj) + sigj * sigj * ('[y] merton_cdf(y, muj, sigj))
+kou_under(y, p, eta1, eta2) =
+  (y < 0.0) * (1.0 - p) * exp(eta2 * min(y, 0.0)) / eta2 +
+  (y >= 0.0) * (y - p / eta1 + (1.0 - p) / eta2 + p * exp(0.0 - eta1 * max(y, 0.0)) / eta1)
+-- The mean of e^J among jumps above y, or (side -1) below it. For Kou, y >= 0 above and y <= 0 below.
+merton_beyond(y, muj, sigj, side) =
+  exp(muj + 0.5 * sigj * sigj) * ncdf(side * (muj + sigj * sigj - y) / sigj) / max(ncdf(side * (muj - y) / sigj), 1e-300)
+kou_beyond(y, eta1, eta2, side) = exp(y) * ((side > 0.0) * eta1 / (eta1 - 1.0) + (side <= 0.0) * eta2 / (eta2 + 1.0))
 merton_J(n, muj, sigj, zj) = n * muj + sqrt(n) * sigj * zj
 jump_step(S, r, q, sigma, comp, dt, z, J) =
   S * exp((r - q - comp - 0.5 * sigma * sigma) * dt + sigma * sqrt(dt) * z + J)

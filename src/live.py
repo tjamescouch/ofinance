@@ -52,6 +52,10 @@ bundle("qe_given_v", "v vn r q kappa theta xi rho dt", ("qe_mean", "v vn r q kap
 one("qe_logS", "v vn r q kappa theta xi rho dt z", [""])
 one("merton_comp", "lam muj sigj", ["", "lam", "muj", "sigj"])
 one("kou_comp", "lam p eta1 eta2", ["", "lam"])
+one("merton_under", "y muj sigj", [""])
+one("kou_under", "y p eta1 eta2", [""])
+one("merton_beyond", "y muj sigj side", [""])
+one("kou_beyond", "y eta1 eta2 side", [""])
 one("merton_J", "n muj sigj zj", ["", "muj", "sigj"])
 one("jump_step", "S r q sigma comp dt z J", ["", "S", "r", "q", "sigma", "comp", "dt", "J"])
 bundle("sabr_step", "F a beta nu dt z za",
@@ -59,10 +63,12 @@ bundle("sabr_step", "F a beta nu dt z za",
 OU = "kappa sigma dt"
 bundle("ou_step", "x kappa theta sigma dt", ("ou_mean", "x kappa theta dt", [""]), ("ou_sd", OU, [""]),
        ("ou_Imean", "x kappa theta dt", [""]), ("ou_Ivar", OU, [""]), ("ou_cov", OU, [""]))
-one("hw_shift", "t f0 kappa sigma", [""])
+one("hw_shift", "t f0 kappa sigma", ["", "sigma"])
 bundle("milstein", "S sigma beta Sref v xi",
        ("cev_mil", "S sigma beta Sref", [""]), ("cir_mil", "v xi", [""]), ("gbm_mil", "S sigma", [""]),
        ("cev_sig", "S sigma beta Sref", ["", "S"]), ("cir_sig", "v xi", ["", "v"]), ("sabr_mil", "S sigma beta", [""]), ("sabr_sig", "S sigma beta", ["", "S"]))
+bundle("ou_gen", "x kappa theta sigma", ("ou_mu", "x kappa theta", [""]), ("ou_a", "sigma", ["", "sigma"]))
+bundle("cir_gen", "x kappa theta sigma", ("ou_mu", "x kappa theta", [""]), ("var_a", "x sigma", ["", "sigma"]))
 bundle("var_gen", "v kappa theta xi", ("ou_mu", "v kappa theta", [""]), ("var_a", "v xi", [""]))
 bundle("ito", "S mu sig", ("ito_log", "S mu sig", [""]), ("ito_square", "S mu sig", [""]))
 bundle("logx_gbm", "S r q sigma", ("logx_gbm_mu", "S r q sigma", ["", "sigma", "r"]), ("logx_gbm_a", "S sigma", ["", "sigma"]))

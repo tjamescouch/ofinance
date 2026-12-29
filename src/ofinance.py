@@ -211,8 +211,6 @@ def check(deck: dict, pairs: list) -> None:
         for g in legs:
             if g.get("rebate"):
                 raise Refused(f"{g['name']}: rebates are unsupported under {kind}")
-            if "B" in g and g["ex"] != "european":
-                raise Refused(f"{g['name']}: early exercise of a barrier option is unsupported under {kind}")
     if kind in ("merton", "kou") and m["lambda"] < 0:
         raise Refused(f".model {kind}: lambda must not be negative")
     if kind == "kou" and (m["eta1"] <= 1 or not 0 <= m["p"] <= 1):
@@ -431,6 +429,25 @@ def coefs(m: dict, x: np.ndarray):
     return [np.broadcast_to(v, x.shape).astype(float) for v in o]
 
 
+def jump_law(m: dict, h: float, most: int) -> tuple:
+    """The law of one log jump on a grid of step h: weights from -n to n steps, exact for a value linear between the nodes, and
+    for the jumps past either end their probability and their mean of e^J."""
+    if m["kind"] == "merton":
+        sj = max(m["sigmaJ"], 1e-9)
+        reach, under = abs(m["muJ"]) + 8 * sj, lambda y: k.merton_under(y, m["muJ"], sj)[0]
+        beyond = lambda y, side: k.merton_beyond(y, m["muJ"], sj, side)[0]
+    else:
+        reach, under = 27 / min(m["eta1"], m["eta2"]), lambda y: k.kou_under(y, m["p"], m["eta1"], m["eta2"])[0]
+        beyond = lambda y, side: k.kou_beyond(y, m["eta1"], m["eta2"], side)[0]
+    n = min(math.ceil(reach / h) + 1, most)
+    cdf = np.diff(under(h * np.arange(-n - 1, n + 2))) / h    # averaged over each step
+    above, below = max(1 - float(cdf[-1]), 0.0), max(float(cdf[0]), 0.0)
+    y = (n + 0.5) * h
+    # a probability this small is mostly rounding, and so would be a mean divided by it: such jumps go to the edge itself
+    mean = lambda prob, side: float(beyond(side * y, side)) if prob > 1e-10 else math.exp(side * y)
+    return np.diff(cdf), (above, mean(above, 1.0)), (below, mean(below, -1.0))
+
+
 def mean_payoff(leg: dict, x: np.ndarray, h: float) -> np.ndarray:
     """The payoff averaged over each grid cell, which keeps the scheme second order at a kink or a jump."""
     phi, lk = phi_of(leg), math.log(leg["K"])
@@ -458,6 +475,9 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     wide = 6.5 * m["sigma"] * math.sqrt(T) + abs(m["r"] - m["q"]) * T
     if m["kind"] == "cev":
         wide *= 1.6
+    jumpy = m["kind"] in ("merton", "kou")
+    if jumpy:
+        wide *= guide(m, 0, 0, T) / m["sigma"]
     x0 = math.log(S0)
     lo, hi = min(x0, math.log(K)) - wide, max(x0, math.log(K)) + wide
     n = int(nx)
@@ -472,6 +492,10 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     x = lo + h * np.arange(n + 1)
     S = np.exp(x)
     mu, mus, mur, a, as_ = coefs(m, x)
+    if jumpy:    # the compensator of the weights themselves, so that the grid prices a forward exactly
+        law, above, below = jump_law(m, h, n)
+        far = len(law) // 2
+        mu = mu - m["lambda"] * (law @ np.exp(h * np.arange(-far, far + 1)) + above[0] * above[1] + below[0] * below[1] - 1)
     sub, dia, sup = a / h**2 - mu / (2 * h), -2 * a / h**2 - r, a / h**2 + mu / (2 * h)
     d_ops = [(as_ / h**2 - mus / (2 * h), -2 * as_ / h**2, as_ / h**2 + mus / (2 * h)), (-mur / (2 * h), -np.ones(n + 1), mur / (2 * h))]
     rebate = leg.get("rebate", 0.0)
@@ -499,6 +523,14 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         out[:-1] += u[:-1] * v[1:]
         return out
 
+    def jumped(v, up, dn):
+        """lambda (E[V(x + J)] - V), with V continued past the ends as `close` does."""
+        past_up = lambda s: up + 0 * s if up_b else v[-1] + (v[-1] - v[-2]) * (s / S[n - 1] - 1) / (1 - 1 / g)
+        past_dn = lambda s: dn + 0 * s if down_b else v[0] + (v[1] - v[0]) * (s / S[1] - 1) / (g - 1)
+        out = np.arange(1, far + 1) * h
+        near = np.convolve(np.r_[past_dn(S[1] * np.exp(-out[::-1])), v, past_up(S[n - 1] * np.exp(out))], law[::-1], "valid")
+        return m["lambda"] * (near + above[0] * past_up(S[1:n] * above[1]) + below[0] * past_dn(S[1:n] * below[1]) - v)
+
     A = close((sub, dia, sup), rebate, rebate)
     dA = [close(o, rebate, rebate) for o in d_ops]
     phi = phi_of(leg)
@@ -517,9 +549,15 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         last = s
     keep, bound, tau = [(0.0, V.copy())], [], 0.0
     obstacle = intr[1:n] if ex == "american" else None
+    before, since, push = None, 0.0, [0.0, 0.0, 0.0]
     for dt, th, exercise in steps:
         old, old_t = V, tang
-        rhs = V + (dt * (1 - th) * times(A, V) if th < 1 else 0) + dt * th * A[3]
+        if jumpy:    # the integral is explicit, at the middle of the step by extrapolation, so each step stays tridiagonal
+            now = [V, *tang]
+            mid = now if before is None or th == 1 else [v + dt / 2 / since * (v - b) for v, b in zip(now, before)]
+            push = [dt * jumped(v, e, e) for v, e in zip(mid, (rebate, 0.0, 0.0))]
+            before, since = None if exercise else now, dt
+        rhs = V + (dt * (1 - th) * times(A, V) if th < 1 else 0) + dt * th * A[3] + push[0]
         l, d, u = -dt * th * A[0], 1 - dt * th * A[1], -dt * th * A[2]
         act = None
         if obstacle is None:
@@ -537,8 +575,8 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
                 act = new
             V = np.maximum(V, obstacle)
         tang = []
-        for D, t in zip(dA, old_t):
-            tr = t + dt * th * times(D, V) + (dt * (1 - th) * (times((A[0], A[1], A[2], 0), t) + times(D, old)) if th < 1 else 0)
+        for D, t, more in zip(dA, old_t, push[1:]):
+            tr = t + more + dt * th * times(D, V) + (dt * (1 - th) * (times((A[0], A[1], A[2], 0), t) + times(D, old)) if th < 1 else 0)
             tang.append(tri_solve(l, d, u, tr) if act is None else
                         tri_solve(np.where(act, 0, l), np.where(act, 1, d), np.where(act, 0, u), np.where(act, 0, tr)))
         tau += dt
@@ -557,7 +595,7 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     p, px, pxx = (at(x, V, x0, h, d) for d in (0, 1, 2))
     muS, aS = np.interp(x0, x, mu), np.interp(x0, x, a)
     out = {"PV": p, "Delta": px / S0, "Gamma": (pxx - px) / S0**2, "Vega": at(x, vs, x0, h, 0), "Rho": at(x, vr, x0, h, 0),
-           "Theta": -float(aS * pxx + muS * px - r * p)}
+           "Theta": -float(aS * pxx + muS * px - r * p) - (at(x[1:n], jumped(V[1:n], rebate, rebate), x0, h, 0) if jumpy else 0.0)}
     if ex == "american" and phi * (S0 - K) >= p - 1e-10:
         out["Theta"] = 0.0
     if surface:
@@ -709,11 +747,78 @@ def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100) -> dic
     return {"PV": p, "Delta": px / S0, "Gamma": (pxx - px) / S0**2, "Vega": 2 * math.sqrt(v0) * dv}
 
 
+# --- finite differences: short rates -----------------------------------------------------------------------------------------------------
+
+def pde_rates(m: dict, leg: dict, nx: int = 800, nt: int = 400) -> dict:
+    """Backwards from 1 at the bond's maturity, through the option's payoff at T, to today. It uses no bond formula.
+
+    Hull-White is solved in x = r - shift(t). The derivatives in sigma and in a parallel shift of the rate are carried along."""
+    kind, r0, kap, sig, T = m["kind"], m["r0"], m["kappa"], m["sigma"], leg["T"]
+    hw, tau = kind == "hullwhite", leg.get("tau", 0.0) if leg["kind"] != "zcb" else 0.0
+    x0, the = (0.0, 0.0) if hw else (r0, m["theta"])
+    spread = (1 - math.exp(-2 * kap * (T + tau))) / (2 * kap)
+    if kind == "cir":
+        top = max(x0, the)
+        lo, hi = 0.0, top + 8 * sig * math.sqrt(top * spread) + 15 * sig**2 * spread
+    else:
+        sd = sig * math.sqrt(spread)
+        lo, hi = min(x0, the) - 7 * sd, max(x0, the) + 7 * sd
+    n, h = int(nx), (hi - lo) / int(nx)
+    x = lo + h * np.arange(n + 1)
+    mu, a, as_ = (np.broadcast_to(v, x.shape).astype(float) for v in (k.cir_gen if kind == "cir" else k.ou_gen)(x, kap, the, sig))
+    l, d, u = a / h**2 - mu / (2 * h), -2 * a / h**2 - x, a / h**2 + mu / (2 * h)
+    ls, ds = as_ / h**2, -2 * as_ / h**2
+    # no curvature at the ends; at r = 0 the CIR equation has none anyway
+    l[0], d[0], u[0] = 0, -mu[0] / h - x[0], mu[0] / h
+    l[-1], d[-1], u[-1] = -mu[-1] / h, mu[-1] / h - x[-1], 0
+    ls[[0, -1]] = ds[[0, -1]] = 0
+
+    def times(lo_, di, up, v):
+        out = di * v
+        out[1:] += lo_[1:] * v[:-1]
+        out[:-1] += up[:-1] * v[1:]
+        return out
+
+    def back(V, tang, start, end, steps):
+        dt = (start - end) / steps
+        t = start
+        for w, th in [(dt / 2, 1.0)] * 4 + [(dt, 0.5)] * (steps - 2):
+            s, s_sig = (float(v) for v in k.hw_shift(t - w / 2, r0, kap, sig)) if hw else (0.0, 0.0)
+            old, D = V, d - s
+            e = w * (1 - th)
+            A = (-w * th * l, 1 - w * th * D, -w * th * u)
+            V = tri_solve(*A, V + e * times(l, D, u, V))
+            half = w * th * V + e * old
+            more = (times(ls, ds - s_sig, ls, half), -half)
+            tang = [tri_solve(*A, g + e * times(l, D, u, g) + p) for g, p in zip(tang, more)]
+            t -= w
+        return V, tang
+
+    V, tang = np.ones(n + 1), [np.zeros(n + 1), np.zeros(n + 1)]
+    if tau:
+        B, dB = back(V, tang, T + tau, T, max(20, int(nt) // 2))
+        phi, slope = phi_of(leg), np.maximum(np.abs(np.gradient(B)) / 2, 1e-300)
+        c = phi * (B - leg["K"])    # the payoff averaged over each cell, across which B is all but straight
+        part = np.clip((c + slope) / (2 * slope), 0, 1)
+        V = np.where(part < 1, part * part * slope, c)
+        tang = [phi * part * g for g in dB]
+    V, tang = back(V, tang, T, 0.0, int(nt))
+    out = {"PV": at(x, V, x0, h, 0), "Vega": at(x, tang[0], x0, h, 0), "Rho": at(x, tang[1], x0, h, 0)}
+    if not hw:    # r0 is the state itself, and the law does not change with time
+        # the one-sided difference at r = 0 is first order, which shows in the curvature of the few nodes beside it
+        p1, p2 = at(x, V, x0, h, 1), at(x, V, max(x0, x[5]), h, 2)
+        mu0, a0 = np.interp(x0, x, mu), np.interp(x0, x, a)
+        out.update(Rho=p1, Gamma=p2, Theta=-float(a0 * p2 + mu0 * p1 - x0 * out["PV"]))
+    return out
+
+
 def pde(deck_or_model: dict, leg: dict, opts: dict | None = None) -> dict | None:
     m, o = deck_or_model, opts or DEFAULTS[".pde"]
+    if m["kind"] in RATES:
+        return pde_rates(m, leg, int(o["nx"]), int(o["nt"]))
     if leg["kind"] not in VANILLA:
         return None
-    if m["kind"] in ("gbm", "cev"):
+    if m["kind"] in ("gbm", "cev", "merton", "kou"):
         return pde1d(m, leg, int(o["nx"]), int(o["nt"]))
     if m["kind"] == "heston" and leg["kind"] != "forward":
         return pde2d(m, leg)
