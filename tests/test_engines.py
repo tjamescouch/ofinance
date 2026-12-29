@@ -65,6 +65,67 @@ D 1 asian-call K=100 T=1 obs=12 avg=geom
     assert len(z) > 20 and np.mean(np.array(z) > 3) < 0.1
 
 
+SABR_LEGS = """UO 1 call K=100 T=1 barrier=up-out B=125
+DI 1 put K=100 T=1 barrier=down-in B=80
+DO 1 put K=100 T=1 barrier=down-out B=75
+LP 1 lookback-put K=100 T=1
+LC 1 lookback-call T=1
+"""
+
+
+def sabr_deck(beta, vol, nu, rho, r=0.03, q=0.03, legs=SABR_LEGS, mc="paths=65536 steps=64"):
+    return f".model sabr S0=100 r={r} q={q} alpha={vol * 100 ** (1 - beta)!r} beta={beta} rho={rho} nu={nu}\n{legs}.mc {mc}\n"
+
+
+@pytest.mark.parametrize("beta, vol", [(0.3, 0.45), (0.5, 0.25), (1.0, 0.25)])
+def test_sabr_barriers_without_vol_of_vol(beta, vol):
+    """With nu at almost nothing SABR is CEV, whose PDE gives barriers, or Black-Scholes, which gives lookbacks too."""
+    q = 0.01 if beta == 1 else 0.03    # below beta = 1, CEV of the spot and of the forward are the same only when r = q
+    deck, cev = f.parse(sabr_deck(beta, vol, 1e-6, 0, q=q)), {"kind": "cev", "S0": 100.0, "r": 0.03, "q": q, "sigma": vol, "beta": beta}
+    got = f.monte_carlo(deck)
+    assert abs(got["martingale"][0]) < 3 * got["martingale"][1]
+    for g in deck["legs"]:
+        if beta == 1:
+            want = f.closed({"kind": "gbm", "S0": 100.0, "r": 0.03, "q": q, "sigma": vol}, g)["PV"]
+        elif "B" in g:
+            want = f.pde1d(cev, g, 1000, 1000)["PV"]
+        else:
+            continue
+        r = got["legs"][g["name"]]
+        assert abs(r["PV"] - want) < max(3 * r["se"], 5e-4 * 100), (g["name"], r, want)
+
+
+def test_sabr_barriers_with_an_independent_volatility():
+    """At beta = 1 and rho = 0 the price is the mean of Black-Scholes prices over each path's own variance, if r = q."""
+    deck, nu = f.parse(sabr_deck(1, 0.25, 0.8, 0, legs="".join(SABR_LEGS.splitlines(True)[:3]))), 0.8
+    t = np.linspace(0, 1, 257)
+    W = np.vstack([np.zeros(4096), np.cumsum(f.brownian(f.Draws(4096, 5), t, 1)[0] / 16, axis=0)])
+    a2 = (0.25 * np.exp(nu * W - nu * nu * t[:, None] / 2)) ** 2
+    vols = np.sqrt(((a2[1:] + a2[:-1]) / 2).mean(axis=0))
+    for g, r in zip(deck["legs"], f.monte_carlo(deck)["legs"].values()):
+        each = [f.closed({"kind": "gbm", "S0": 100.0, "r": 0.03, "q": 0.03, "sigma": float(s)}, g)["PV"] for s in vols]
+        assert abs(r["PV"] - np.mean(each)) < max(3 * r["se"], 5e-4 * 100), (g["name"], r, np.mean(each))
+
+
+@pytest.mark.parametrize("beta", [0.5, 1.0])
+def test_sabr_barriers_settle_as_the_steps_grow(beta):
+    """Strongly correlated: the volatility's own noise has to reach the forward within each step."""
+    coarse, fine = (f.monte_carlo(f.parse(sabr_deck(beta, 0.25, 0.8, -0.6, r=0.05, q=0.01, mc=f"paths=32768 steps={n}")))["legs"] for n in (32, 192))
+    for name in coarse:
+        a, b = coarse[name], fine[name]
+        assert abs(a["PV"] - b["PV"]) < 3 * math.hypot(a["se"], b["se"]) + 1e-2 * b["PV"], (name, a, b)
+
+
+@pytest.mark.parametrize("beta", [0.0, 0.3, 1.0])
+def test_sabr_barriers_and_lookbacks_in_both_engines(beta):
+    text = sabr_deck(beta, 0.4, 0.8, -0.6, q=0.0, mc="paths=4096 steps=24")
+    ours, theirs = f.price(f.parse(text))["legs"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]
+    for name, leg in ours.items():
+        assert not leg["closed"] and not leg["pde"] and set(leg["mc"]) == {"PV", "se"} and leg["mc"]["PV"] > 0, name
+        for n in ("PV", "se"):
+            assert theirs[name]["mc"][n] == pytest.approx(leg["mc"][n], rel=1e-7), (name, n)
+
+
 def test_heston_sensitivities_against_fourier():
     deck = f.parse(MODELS["heston"] + "A 1 call K=100 T=1\n.mc steps=128")
     m, g, got = deck["model"], deck["legs"][0], f.monte_carlo(deck)["legs"]["A"]

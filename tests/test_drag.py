@@ -34,3 +34,12 @@ def test_reused_work_changes_nothing():
     got = js.run({"drag": {"do": "frames", "decks": drag}, **{str(i): {"do": "frames", "decks": [t]} for i, t in enumerate(drag)}})
     assert got["drag"] == [got[str(i)][0] for i in range(len(drag))]
     assert got["drag"][0]["legs"]["A"] != got["drag"][1]["legs"]["A"]
+
+
+def test_a_simulated_barrier_curve_ends_exactly_at_the_barrier():
+    """Under SABR only the live side is simulated: beyond B a knock-out is worth nothing and a knock-in is the plain option."""
+    text = ".model sabr S0=100 r=0.05 q=0.01 alpha=2.5 beta=0.5 rho=-0.6 nu=0.8\nKO 1 call K=100 T=1 barrier=up-out B=130\nKI 1 put K=95 T=1 barrier=down-in B=80\nP 1 put K=95 T=1\n"
+    got = js.run({"x": {"do": "book", "deck": text}})["x"]
+    for s, ko, ki, plain in zip(got["x"], *(got["legs"][n]["PV"] for n in ("KO", "KI", "P"))):
+        assert ko == 0 if s >= 130 else ko > 0 or s < 60, s
+        assert abs(ki - plain) < 1e-9 if s <= 80 else 0 <= ki <= plain + 0.3, s

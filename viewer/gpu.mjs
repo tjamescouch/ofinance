@@ -52,7 +52,7 @@ const STEP = {    // one step from S (and v) to the next; z and y are standard n
   gbm: m => `S = gbm_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, dt, z)[0];`,
   cev: m => `S = cev_step(S, ${f(m.r)}, ${f(m.q)}, ${f(m.sigma)}, ${f(m.beta)}, ${f(m.S0)}, dt, z)[0];`,
   heston: m => { const a = [m.kappa, m.theta, m.xi].map(f), rq = [m.r, m.q].map(f); return `let w = qe_step(v, ${a}, dt, z)[0]; S *= exp(qe_logS(v, w, ${rq}, ${a}, ${f(m.rho)}, dt, y)[0]); v = w;`; },
-  sabr: m => `let o = sabr_step(S, v, ${f(m.beta)}, ${f(m.nu)}, dt, ${f(m.rho)} * z + ${f(Math.sqrt(1 - m.rho ** 2))} * y, z); S = o[0]; v = o[1];`,
+  sabr: m => `let o = sabr_step(S, v, ${f(m.beta)}, ${f(m.nu)}, ${f(m.rho)}, dt, y, z); S = o[0]; v = o[1];`,
   vasicek: m => ou(m.kappa, m.theta, m.sigma), hullwhite: m => ou(m.kappa, 0, m.sigma),
   cir: m => `S = qe_step(S, ${[m.kappa, m.theta, m.sigma].map(f)}, dt, z)[0];`,
   basket: (m, {assets, corr}) => { const L = cholesky(corr); return `S = 0.0; ${assets.map((a, e) => `X[${e}] = gbm_step(X[${e}], ${[m.r, a.q, a.sigma].map(f)}, dt, ${Array.from(L[e].slice(0, e + 1), (c, j) => `${f(c)} * Z(${j}u, i)`).join(' + ')})[0]; S += ${f(a.w)} * X[${e}];`).join('\n      ')}`; },
@@ -109,7 +109,7 @@ fn Z(e: u32, i: u32) -> f32 { let a = e * (N + 1u) + i; return (W[a + 1u] - W[a]
 // {t, S, v} as paths() gives them, or an error; the caller falls back to float64.
 export async function simulateOnGpu(device, deck, t) {
   const {model: m, mc: {paths, seed}} = deck, basket = m.kind === 'basket', from = FROM[m.kind]?.(m, t, deck.assets) ?? {S: m.S0, v: m.v0};
-  const n = t.length - 1, keep = m.kind === 'heston', factors = basket ? deck.assets.length : keep || m.kind === 'sabr' ? 2 : 1, rows = (n + 1) * (keep ? 2 : 1), made = [];
+  const n = t.length - 1, keep = m.kind === 'heston' || m.kind === 'sabr', factors = basket ? deck.assets.length : keep ? 2 : 1, rows = (n + 1) * (keep ? 2 : 1), made = [];
   const code = shader(basket ? deck : {model: m}, n, factors, keep, from), order = new Uint32Array(4 * n), weight = new Float32Array(4 * n);
   bridge(n).forEach(([c, a, b], l) => {
     order.set([c, a, Math.max(b, 0)], 4 * l);

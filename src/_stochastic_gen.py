@@ -863,36 +863,116 @@ def jump_step(S, r, q, sigma, comp, dt, z, J):
     return (t12, t11, t14, t18, t25, t18, t35, t12,)
 
 
-def sabr_step(F, a, beta, nu, dt, z, za):
-    t0 = np.log(F)
-    t1 = t0 * beta
-    t2 = np.exp(t1)
-    t3 = t2 * a
-    t4 = np.sqrt(dt)
-    t5 = t3 * t4
-    t6 = t5 * z
-    t7 = t6 + F
-    t8 = t3 * 0.5
-    t9 = 1.0 / F
-    t10 = t9 * beta
-    t11 = t2 * t10
-    t12 = t11 * a
-    t13 = t8 * t12
+def sabr_step(F, a, beta, nu, rho, dt, z, za):
+    t0 = np.where(1e-08 < F, 1.0, 0.0)
+    t1 = np.log(F)
+    t2 = t1 * beta
+    t3 = np.exp(t2)
+    t4 = a * rho
+    t5 = np.sqrt(dt)
+    t6 = t5 * za
+    t7 = 0.5 * nu
+    t8 = t7 * dt
+    t9 = t6 - t8
+    t10 = t4 * t9
+    t11 = t5 * nu
+    t12 = t11 * za
+    t13 = t7 * nu
     t14 = t13 * dt
-    t15 = z * z
-    t16 = t15 - 1.0
-    t17 = t14 * t16
-    t18 = t7 + t17
-    t19 = np.maximum(1e-08, t18)
-    t20 = t4 * nu
-    t21 = t20 * za
-    t22 = 0.5 * nu
-    t23 = t22 * nu
-    t24 = t23 * dt
-    t25 = t21 - t24
-    t26 = np.exp(t25)
-    t27 = t26 * a
-    return (t19, t27,)
+    t15 = t12 - t14
+    t16 = t15 * t15
+    t17 = np.where(t16 < 0.0001, 1.0, 0.0)
+    t18 = t15 / 2.0
+    t19 = t15 / 3.0
+    t20 = t15 / 4.0
+    t21 = t15 / 5.0
+    t22 = t15 / 6.0
+    t23 = 1.0 + t22
+    t24 = t21 * t23
+    t25 = 1.0 + t24
+    t26 = t20 * t25
+    t27 = 1.0 + t26
+    t28 = t19 * t27
+    t29 = 1.0 + t28
+    t30 = t18 * t29
+    t31 = 1.0 + t30
+    t32 = t17 * t31
+    t33 = 1.0 - t17
+    t34 = np.exp(t15)
+    t35 = t34 - 1.0
+    t36 = t33 * t35
+    t37 = t15 + t17
+    t38 = t36 / t37
+    t39 = t32 + t38
+    t40 = t10 * t39
+    t41 = rho * rho
+    t42 = 1.0 - t41
+    t43 = a * a
+    t44 = t34 * a
+    t45 = t44 * t44
+    t46 = t43 + t45
+    t47 = 0.5 * t46
+    t48 = t47 * dt
+    t49 = t42 * t48
+    t50 = np.sqrt(t49)
+    t51 = t50 * z
+    t52 = t40 + t51
+    t53 = t3 * t52
+    t54 = t3 * 0.5
+    t55 = 1.0 / F
+    t56 = t55 * beta
+    t57 = t56 * t3
+    t58 = t54 * t57
+    t59 = t52 * t52
+    t60 = t59 - t48
+    t61 = t58 * t60
+    t62 = t53 + t61
+    t63 = t62 * t0
+    t64 = t63 + F
+    t65 = np.maximum(1e-08, t64)
+    return (t65, t44,)
+
+
+def sabr_x(S, Sref, beta):
+    t0 = 1.0 - beta
+    t1 = np.maximum(t0, 1e-06)
+    t2 = S / Sref
+    t3 = np.log(t2)
+    t4 = t1 * t3
+    t5 = np.exp(t4)
+    t6 = t5 - 1.0
+    t7 = t6 / t1
+    return (t7,)
+
+
+def sabr_S(x, Sref, beta):
+    t0 = 1.0 - beta
+    t1 = np.maximum(t0, 1e-06)
+    t2 = t1 * x
+    t3 = t2 + 1.0
+    t4 = np.maximum(t3, 1e-300)
+    t5 = np.log(t4)
+    t6 = t5 / t1
+    t7 = np.exp(t6)
+    t8 = t7 * Sref
+    return (t8,)
+
+
+def sabr_tv(a, an, F, beta, dt):
+    t0 = a * a
+    t1 = an * an
+    t2 = t0 + t1
+    t3 = 0.5 * t2
+    t4 = t3 * dt
+    t5 = 1.0 - beta
+    t6 = np.maximum(t5, 1e-06)
+    t7 = 2.0 * t6
+    t8 = np.log(F)
+    t9 = t7 * t8
+    t10 = -t9
+    t11 = np.exp(t10)
+    t12 = t4 * t11
+    return (t12,)
 
 
 def ou_step(x, kappa, theta, sigma, dt):
