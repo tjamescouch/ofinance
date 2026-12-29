@@ -208,6 +208,32 @@ def test_paths_reweighted_to_two_given_marginals():
         assert math.exp(-0.05 * t) * float(w @ np.maximum(s - 105, 0)) == pytest.approx(want, rel=0.02)
 
 
+def without_paths(m, g):
+    """Every Greek as a central difference: of Fourier prices under Heston, of the PDE's own Greeks under CEV."""
+    if m["kind"] == "cev":
+        e, s = 2e-3, m["sigma"]
+        lo, mid, hi = (f.pde1d({**m, "sigma": s + d}, g, 1600, 800) for d in (-e, 0, e))
+        return {**mid, "Vanna": (hi["Delta"] - lo["Delta"]) / (2 * e), "Volga": (hi["Vega"] - lo["Vega"]) / (2 * e)}
+    S, s = m["S0"], math.sqrt(m["v0"])
+    a, b = 2e-3 * S, 1e-2 * s
+    V = {(i, j): f.closed({**m, "S0": S + i * a, "v0": (s + j * b) ** 2}, g)["PV"] for i in (-1, 0, 1) for j in (-1, 0, 1)}
+    return {"Delta": (V[1, 0] - V[-1, 0]) / (2 * a), "Gamma": (V[1, 0] - 2 * V[0, 0] + V[-1, 0]) / a**2, "Vega": (V[0, 1] - V[0, -1]) / (2 * b),
+            "Vanna": (V[1, 1] - V[1, -1] - V[-1, 1] + V[-1, -1]) / (4 * a * b), "Volga": (V[0, 1] - 2 * V[0, 0] + V[0, -1]) / b**2}
+
+
+@pytest.mark.parametrize("model", ["cev", "heston"])
+def test_simulated_second_order_greeks_beyond_gbm(model):
+    text = MODELS[model] + "A 1 call K=100 T=1\nB 1 put K=90 T=0.5\nC 1 digital-call K=110 T=1\nD 1 digital-put K=95 T=0.5\n.mc paths=65536 steps=64"
+    deck = f.parse(text)
+    ours, theirs = f.monte_carlo(deck)["legs"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]
+    for g in deck["legs"]:
+        got, want = ours[g["name"]], without_paths(deck["model"], g)
+        size = {"Vanna": abs(want["Delta"]) + abs(want["Vanna"]), "Volga": abs(want["Vega"]) + abs(want["Volga"])}
+        for n in ("Delta", "Gamma", "Vega", "Vanna", "Volga"):
+            assert abs(got[n] - want[n]) < 3 * got[n + "_se"] + 5e-3 * size.get(n, abs(want[n])), (g["name"], n)
+            assert theirs[g["name"]]["mc"][n] == pytest.approx(got[n], rel=1e-7, abs=1e-9)
+
+
 @pytest.mark.parametrize("card, K", [(".model gbm S0=100 r=0.05 q=0.02 sigma=0.2", 90), (".model cev S0=100 r=0.05 q=0 sigma=0.25 beta=0.5", 90),
                                      (".model heston S0=100 r=0.05 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7", 100)])
 def test_the_fitted_exercise_rule_is_nearly_the_best_one_and_never_better(card, K):
