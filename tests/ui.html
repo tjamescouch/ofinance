@@ -26,9 +26,10 @@ try {
   const key = $('[data-strike="SHORT_C"]'); key.focus(); key.dispatchEvent(new W.KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true})); await sleep(300); await idle(); r.key = deck(); r.live = $('#live').textContent;
   const sc = $('#scope'), b = sc.getBoundingClientRect(); sc.dispatchEvent(new W.PointerEvent('pointermove', {bubbles: true, pointerId: 2, clientX: b.left + b.width * 0.5, clientY: b.top + b.height * 0.5})); await sleep(150);
   r.card = getComputedStyle($('#card')).display === 'none' ? '' : $('#card').textContent;
-  $('#share').click(); await sleep(100); r.hash = W.location.hash;
+  let answer; Object.defineProperty(W.navigator, 'clipboard', {configurable: true, value: {writeText: () => new Promise(f => { answer = f; })}});    // a slow clipboard: it answers once another view is up
+  $('#share').click(); await sleep(100); r.hash = W.location.hash; r.link = $('#status').textContent;
   r.views = {};
-  for (const v of ['paths', 'payoff', 'smile', 'pde', 'calibration', 'hedge']) { $('#tab-' + v).click(); await sleep(120); await idle(); await sleep(60); r.views[v] = {ink: ink(), message: $('#message').textContent, status: $('#status').textContent, selected: $('#tab-' + v).getAttribute('aria-selected')}; }
+  for (const v of ['paths', 'payoff', 'smile', 'pde', 'calibration', 'hedge']) { $('#tab-' + v).click(); await sleep(120); await idle(); answer(); await sleep(60); r.views[v] = {ink: ink(), message: $('#message').textContent, status: $('#status').textContent, selected: $('#tab-' + v).getAttribute('aria-selected')}; }
   $('#tab-payoff').click(); await preset('american_put');
   const put = $('[data-strike="AMER"]'), at = put.getBoundingClientRect(), move = (type, dx) => put.dispatchEvent(new W.PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 3, button: 0, buttons: 1, clientX: at.left + at.width / 2 + dx, clientY: at.top + 12}));
   put.setPointerCapture = () => {}; put.hasPointerCapture = () => true; put.releasePointerCapture = () => {};

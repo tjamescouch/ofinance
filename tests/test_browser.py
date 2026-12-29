@@ -68,6 +68,7 @@ def test_presets_warnings_and_refusals(page):
 
 
 def test_a_share_link_opens_the_same_deck(page):
+    assert page["link"] == "the link is in the address bar"
     assert page["hash"].startswith("#deck=") and page["shared"] == page["key"]
 
 

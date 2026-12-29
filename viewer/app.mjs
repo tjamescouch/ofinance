@@ -62,7 +62,10 @@ function notice(message, bad = false) {
 $('preset').innerHTML = PRESETS.map(([k, name], i) => `<option value="${k}">${String(i + 1).padStart(2, '0')} · ${esc(name)}</option>`).join('') + '<option value="" hidden>your deck</option>';
 $('preset').onchange = e => { deckBox.value = PRESETS.find(p => p[0] === e.target.value)[2]; leg = null; if (e.target.value.startsWith('calibrate')) show('calibration', false); else if (view === 'calibration') show('payoff', false); history.replaceState(null, '', location.pathname + location.search); run(); };
 $('run').onclick = run;
-$('share').onclick = async () => { history.replaceState(null, '', toFragment(deckBox.value)); try { await navigator.clipboard.writeText(location.href); $('status').textContent = 'link copied'; } catch { $('status').textContent = 'the link is in the address bar'; } say($('status').textContent); };
+$('share').onclick = async () => {
+  const status = $('status'), said = 'the link is in the address bar'; history.replaceState(null, '', toFragment(deckBox.value)); status.textContent = said;
+  try { await navigator.clipboard.writeText(location.href); if (status.textContent === said) status.textContent = 'link copied'; say('link copied'); } catch { say(said); }    // the clipboard may answer late, when the status is about something else
+};
 $('csv').onclick = () => { if (!R.deck) return; const rows = [...$('table').querySelectorAll('tr')].map(r => [...r.children].map(c => `"${c.textContent.trim()}"`).join(',')); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.join('\n') + '\n'], {type: 'text/csv'})); a.download = 'ofinance.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
 deckBox.oninput = () => { $('preset').value = ''; clearTimeout(timer); timer = setTimeout(run, 350); };
 addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run(); } });
