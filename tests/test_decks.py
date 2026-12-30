@@ -13,6 +13,7 @@ HESTON = ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5
 SABR = ".model sabr S0=100 r=0.02 q=0 alpha=0.2 beta=1 rho=-0.3 nu=0.4\n"
 BASKET = ".model basket r=0.05\n.asset X S0=100 sigma=0.2\n.asset Y S0=95 sigma=0.3\n.asset Z S0=95 sigma=0.3\n"
 CALL = "A 1 call K=100 T=1"
+CEV = ".model cev S0=100 sigma=0.8 beta=%s\n" + CALL
 REFUSED = {
     "": "no .model card", ".model bachelier S0=100": "unknown model 'bachelier'", GBM: "no legs", GBM + CALL + "\n" + CALL: "same name",
     GBM.replace("0.2\n", "0\n") + CALL: "sigma must be positive", GBM.replace("0.2\n", "abc\n") + CALL: "'abc' is not a number", GBM.replace("0.2\n", "0.2 vol=3\n") + CALL: "unknown parameter 'vol'",
@@ -21,6 +22,7 @@ REFUSED = {
     GBM + "A 1 call K=100 T=1 barrier=up-out": "needs the barrier level B", GBM + "A 1 put K=100 T=1 ex=american barrier=down-in B=90": "early exercise of a knock-in",
     GBM + CALL + "\n.broker nyse": "unknown card '.broker'", GBM + CALL + "\n.mc paths=100": "multiple of 64", GBM + CALL + "\n.calibrate heston": "needs .quote cards",
     SABR + "A 1 call K=100 T=1 barrier=up-out B=120 rebate=2": "rebates are unsupported under sabr", SABR + "A 1 put K=100 T=1 ex=american": "early exercise is unsupported under sabr",
+    CEV % "1.5": "beta above 1 is unsupported", CEV % "1.0001": "beta above 1 is unsupported", CEV % "0": "beta must be in (0, 1]",
     SABR + "A 1 call K=100 T=1\nB 1 call K=100 T=2": "same T", HESTON.replace("-0.7", "-1") + CALL: "rho must be inside (-1, 1)",
     BASKET + ".corr X Y 0.9\n.corr Y Z 0.9\n.corr X Z -0.9\nA 1 basket-call K=290 T=1": "not positive semidefinite (eigenvalue -0.8", BASKET + ".corr X Y 1.2\nA 1 basket-call K=290 T=1": "outside [-1, 1]",
 }
@@ -33,6 +35,11 @@ def test_what_is_refused_is_named_by_both_parsers():
             f.parse(text)
         assert why in str(e.value), text
         assert got[str(i)].get("refused") and why in got[str(i)]["error"], (text, got[str(i)])
+
+
+def test_cev_is_supported_up_to_beta_1():
+    assert f.parse(CEV % "1")["model"]["beta"] == 1
+    assert "refused" not in js.run({"a": {"do": "parse", "deck": CEV % "1"}})["a"]
 
 
 def test_a_leg_is_either_refused_or_priced():

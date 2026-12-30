@@ -90,6 +90,8 @@ def test_the_committed_kernels_are_what_the_sel_file_makes(tmp_path):
     try:
         live.find_sel2metal()
     except SystemExit:
+        if os.environ.get("CI"):
+            pytest.fail("sel2metal is missing, so nothing would notice a stale kernel")
         pytest.skip("sel2metal is not installed; set SEL2METAL to check that the generated files are current")
     made = ["src/_stochastic_gen.py", "viewer/stochastic.sel.mjs", "viewer/stochastic.wgsl.mjs", "src/_tables_gen.py", "viewer/tables.mjs"]
     for d in ("src", "viewer"):

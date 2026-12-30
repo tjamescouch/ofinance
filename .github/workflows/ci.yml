@@ -20,8 +20,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libopenblas-dev liblapack-dev zlib1g-dev
+      - uses: actions/checkout@v4
+        with:
+          repository: tjamescouch/sel2metal
+          ref: 8283b608a3b90b3a0f3c0698b4981343f01285e1
+          path: .sel2metal
+      - run: make -C .sel2metal PORTABLE=1 -j4 build-portable/sel2metal
       - run: pip install -r requirements.txt
       - run: pytest -n auto -ra
         env:
           OFINANCE_SOFTWARE_GPU: 1    # the runner has Chrome but no GPU
+          SEL2METAL: ${{ github.workspace }}/.sel2metal/build-portable/sel2metal    # to check that the committed kernels are current

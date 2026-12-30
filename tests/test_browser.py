@@ -77,6 +77,7 @@ def test_presets_warnings_and_refusals(page):
     assert "AMER" in page["american"]
     assert "calendar arbitrage" in page["svi"][0] and page["svi"][2] == "true"
     assert "Feller" in page["feller"]
+    assert "beta above 1 is unsupported" in page["beta"]
     assert "sigma must be positive" in page["refused"][0] and "no .model" in page["empty"]
 
 

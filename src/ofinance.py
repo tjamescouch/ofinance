@@ -197,8 +197,10 @@ def check(deck: dict, pairs: list) -> None:
         raise Refused(".mc: paths must be a multiple of 64, up to 1048576")
     if deck["mc"]["steps"] > 2000 or deck["pde"]["nx"] > 5000 or deck["pde"]["nt"] > 5000 or deck["pde"]["nx"] < 20:
         raise Refused("grid too large or too small (.mc steps <= 2000, .pde nx 20..5000, nt <= 5000)")
-    if kind == "cev" and not 0 < m["beta"] <= 1.5:
-        raise Refused(f".model cev: beta must be in (0, 1.5], not {m['beta']:g}")
+    if kind == "cev" and m["beta"] > 1:
+        raise Refused(".model cev: beta above 1 is unsupported, because Monte Carlo and the PDE do not agree there")
+    if kind == "cev" and not m["beta"] > 0:
+        raise Refused(f".model cev: beta must be in (0, 1], not {m['beta']:g}")
     if kind == "sabr":
         if not 0 <= m["beta"] <= 1:
             raise Refused(f".model sabr: beta must be in [0, 1], not {m['beta']:g}")

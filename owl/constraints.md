@@ -5,7 +5,7 @@
 > write all sde drift and diffusion laws, itô generator operators, payoff kernels, and black-scholes / sabr formulas once in `sel/stochastic.sel`; never hand-author milstein derivatives (`sigma * sigma'`), pathwise greek partials, or dupire local-volatility partials in python, javascript, or wgsl.
 
 - compile `sel/stochastic.sel` via `sel2metal` into committed standalone browser and python modules (`viewer/stochastic.sel.mjs`, `viewer/stochastic.wgsl.mjs`, and `src/_stochastic_gen.py`) so contributors and ci run without building `sel2metal` first
-- regenerate committed `.mjs`, `.wgsl`, and python artifacts whenever `sel/*.sel` changes; a test regenerates them and requires identical text [partial: ci has no `sel2metal`, so it skips that test and a stale kernel can merge]
+- regenerate committed `.mjs`, `.wgsl`, and python artifacts whenever `sel/*.sel` changes; a test regenerates them and requires identical text, and ci builds `sel2metal` at a pinned commit so that a stale kernel fails there
 
 ## stack
 
