@@ -13,7 +13,7 @@ differentiable implied-volatility surface and discount-curve calibrator driven b
 - invert Black-Scholes implied volatility `sigma_imp(K, T)` to `< 1e-10` accuracy across strikes and expiries via Householder-Halley iteration
 - fit `Heston`, `SABR`, or `SVI` parameters to market option chains via multi-start bounded `L-BFGS-B` using analytical parameter gradients (`dIV/dtheta`)
 - calibrate non-parametric 2d Dupire local-volatility meshes `sigma_loc(t_k, S_j)` and stochastic-local-volatility (`SLV` leverage) surfaces to full multi-expiry market option sheets via `@` regularized objective minimization and exact `.sel` reverse-mode Fokker-Planck / Dupire forward-PDE adjoints [not-implemented: parametric `Heston`, `SABR`, and `SVI` calibration and symbolic Dupire surface extraction from smooth variance slices are implemented; `@` reverse-mode PDE-adjoint local-vol/SLV mesh calibration against discrete market quotes is not yet built]
-- audit fitted surfaces for static butterfly arbitrage (`d2C/dK2 >= 0` / Durrleman `g(k) >= 0`) and calendar-spread arbitrage (`dw/dT >= 0` where `w = sigma_imp^2 * T`), surfacing every violation explicitly, from the lowest to the highest quoted strike of each expiry and a quarter of that log-strike range beyond each end
+- audit fitted surfaces for static butterfly arbitrage (`d2C/dK2 >= 0` / Durrleman `g(k) >= 0`) and calendar-spread arbitrage (`dw/dT >= 0` where `w = sigma_imp^2 * T`), surfacing every violation explicitly [partial: each expiry is audited from its lowest to its highest quoted strike, and beyond each end by a quarter of that log-strike range plus `0.02`; violations further out are not seen]
 - extract Dupire local volatility `sigma_loc(T, K)` symbolically from smooth total-variance surfaces
 
 ## interfaces

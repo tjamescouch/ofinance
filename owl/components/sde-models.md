@@ -4,7 +4,7 @@ stochastic differential equation drift and diffusion laws written once so every 
 
 ## state
 
-- geometric brownian motion and constant-elasticity-of-variance (`CEV`, `0 < beta <= 1`) parameters: spot `S0`, risk-free rate `r`, dividend yield `q`, volatility `sigma`, and elasticity `beta`
+- geometric brownian motion and constant-elasticity-of-variance (`CEV`, `0 < beta <= 1` with exact absorption mass at zero) parameters: spot `S0`, risk-free rate `r`, dividend yield `q`, volatility `sigma`, and elasticity `beta`
 - heston stochastic-volatility parameters: initial variance `v0`, mean-reversion speed `kappa`, long-run variance `theta`, vol-of-vol `xi`, and spot-vol correlation `rho`
 - sabr smile parameters (`alpha`, `beta`, `rho`, `nu`), merton / kou jump-diffusion parameters (`lambda_J`, `mu_J`, `sigma_J`), and hull-white / vasicek / cir short-rate parameters (`kappa_r`, `theta_r`, `sigma_r`)
 - Cholesky correlation factor `L` for multi-asset basket dynamics
@@ -29,5 +29,5 @@ depends on:
 ## invariants
 
 - discounted asset price `exp(-(r - q) * t) * S_t` under risk-neutral drift satisfies the martingale conservation test within `3` standard errors across `65,536` antithetic paths (including `CEV` regimes where a non-zero fraction of paths absorb at `S = 0`)
-- zero is absorbing under `CEV` with `beta < 0.99`: a path, a PDE value, and the forward density that reach `S = 0` stay there; for `beta` from `0.05` to `0.7`, with up to half the paths at zero, `P(S_T = 0)` is within `3e-3` of the exact law by density and `5e-3` by paths
-- symbolic Milstein derivative `sigma * '[x] sigma(x)` and Itô Hessian term `'[x]'[x] f(x)` match central finite differences within `1e-8 * max(1, |value|)` in float64
+- zero is absorbing under `CEV` for `0 < beta < 1`: a path, a PDE value, and the forward density that reach `S = 0` stay there, and `P(S_T = 0)` is exact [partial: tests hold it to `3e-3` by density and `5e-3` by paths, for `beta` from `0.05` to `0.7`; from `beta = 0.99` up zero is treated as out of reach]
+- symbolic Milstein derivative `sigma * '[x] sigma(x)` and Itô Hessian term `'[x]'[x] f(x)` match central finite differences within `1e-8` in float64
