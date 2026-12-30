@@ -63,6 +63,15 @@ def test_a_quick_estimate_says_so_until_the_full_solve_replaces_it(page):
     assert "≈" not in str(page["settled"]) and page["settled"][0][3] != "—"
 
 
+def test_the_page_dims_only_its_old_numbers_while_it_waits(page):
+    assert page["waiting"] == ["1", "600"]
+
+
+def test_a_price_known_to_be_off_says_so(page):
+    assert "A: the PDE price may be off by about 0.009" in page["doubt"] and "Feller" in page["doubt"]
+    assert "may be off" not in page["feller"]
+
+
 def test_decks_that_a_newer_one_replaced_are_not_solved_in_full(page):
     sent, last = page["sent"]
     assert 1 <= len(sent) <= 2 and sent[-1] == last

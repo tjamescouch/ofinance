@@ -970,6 +970,16 @@ def heston_grid(m: dict, leg: dict) -> tuple[int, int, int]:
     return (880, 240, 300) if jump and (m["rho"] < 0 if leg["barrier"][0] == "u" else m["rho"] > 0) else (440, 80, 100)
 
 
+def doubt(m: dict, leg: dict, pv: float) -> str | None:
+    """What to say where the finer grid is not fine enough either. Halving it moves the price: in 28 decks solved on a grid finer still,
+    by more than 1.8e-3 wherever the price was off by more than 1e-3, and in one where it was off by 0.96e-3."""
+    if m["kind"] != "heston" or heston_grid(m, leg)[0] == 440:
+        return None
+    moved = abs(two_grids(lambda *grid: pde2d(m, leg, *grid), *(n // 2 for n in heston_grid(m, leg)))["PV"] - pv)
+    return (f"{leg['name']}: the PDE price may be off by about {moved:.1g}, more than the usual 0.001: the variance is low and volatile, and "
+            "the value jumps at the barrier. The limits checked there are 0.003 over one year and 0.01 over three") if moved > 1.8e-3 else None
+
+
 def pde(deck_or_model: dict, leg: dict, opts: dict | None = None) -> dict | None:
     m, o = deck_or_model, opts or DEFAULTS[".pde"]
     if m["kind"] in RATES:
@@ -1917,6 +1927,8 @@ def price(deck: dict) -> dict:
         res = {"closed": closed(m, g, deck["assets"], deck["corr"]), "pde": pde(m, g, deck["pde"]), "mc": mc["legs"][g["name"]]}
         res["best"] = res["closed"] or res["pde"] or res["mc"]
         out["legs"][g["name"]] = res
+        if res["pde"] and (why := doubt(m, g, res["pde"]["PV"])):
+            out["notices"].append(why)
     out["mc"] = {n: v for n, v in mc.items() if n != "legs"}
     out["total"] = {n: sum(g["qty"] * out["legs"][g["name"]]["best"].get(n, math.nan) for g in deck["legs"]) for n in NAMES}
     return out
@@ -2141,7 +2153,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         deck = parse(text)
         out = price(deck)
-        for n in deck["notices"]:
+        for n in out["notices"]:
             print(f"! {n}")
         if deck["legs"]:
             print(f"{'leg':12s}{'qty':>6s}{'closed':>13s}{'PDE':>13s}{'Monte Carlo':>13s} {'95%':>9s}{'Delta':>11s}{'Gamma':>11s}{'Vega':>11s}")

@@ -81,6 +81,23 @@ def test_heston_barriers_where_the_value_jumps_against_quantlib(rho, leg, pv):
         assert got["PV"] == pytest.approx(pv, abs=1e-3)
 
 
+HARD = ".model heston S0=100 r=0.03 q=0.01 v0=0.02 kappa=1 theta=0.03 xi=0.9 rho=-0.7\n"
+
+
+# The errors, from grids up to four times as fine as the shipped one, extrapolated: 2.4e-3, 5.1e-3, 2.5e-3; then 3.0e-4, 9e-5 and none that is known
+@pytest.mark.parametrize("text, about", [
+    (HARD + "A 1 call K=100 T=1 barrier=up-out B=115", "0.003"), (HARD + "A 1 call K=100 T=3 barrier=up-out B=130", "0.009"),
+    (HARD.replace("-0.7", "0.7") + "A 1 call K=80 T=1 barrier=down-out B=90", "0.003"),
+    (MODELS["heston"] + "A 1 call K=100 T=1 barrier=up-out B=115", None), (MODELS["heston"].replace("xi=0.5", "xi=0.9") + "A 1 call K=100 T=1 barrier=up-out B=115", None),
+    (GBM + "A 1 call K=100 T=1 barrier=up-out B=115", None)])
+def test_a_heston_barrier_price_beyond_its_limit_is_a_notice(text, about):
+    text += "\n.mc paths=512 steps=4"
+    for said in (book(text)["notices"], js.run({"x": {"do": "price", "deck": text}})["x"]["notices"]):
+        said = [n for n in said if "Feller" not in n]
+        assert len(said) == (about is not None)
+        assert about is None or f"A: the PDE price may be off by about {about}," in said[0]
+
+
 @pytest.mark.parametrize("dates", [12, 25, 50])
 def test_heston_bermudan_against_quantlib(dates):
     text = f".model heston S0=100 r=0.08 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 put K=100 T=1 ex=bermudan dates={dates}\n.mc paths=512 steps=4"

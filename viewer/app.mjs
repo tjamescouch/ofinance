@@ -23,11 +23,12 @@ quick.onmessage = ({data}) => {
   else if (data.part === 'refused') notice(data.message, true);
   if (waiting !== null) { const t = waiting; waiting = null; ask(t); } else if (!dragging && !timer) run();
 };
-let current = 0, solving = 0, queued = null;
+let current = 0, solving = 0, queued = null, slow = 0;
 // Only the newest deck waits while the full worker prices one: whatever was asked for in between is never solved.
 function solve(task) { if (solving) { queued = task; return; } solving = task.id; full.postMessage({...task, view, leg}); }
 export function run() {
   clearTimeout(timer); timer = 0; current = ++job; R.pending = true; leaning = next = false; working(true); $('status').textContent = 'computing';
+  clearTimeout(slow); slow = setTimeout(() => { if (document.body.classList.contains('stale') && !dragging) $('status').textContent = 'still computing: some barriers under Heston take about ten seconds'; }, 1500);
   document.body.classList.add('stale');    // what is on screen belongs to the deck before this one
   solve({id: current, text: deckBox.value});
 }
@@ -59,7 +60,7 @@ const total = n => R.deck.legs.reduce((s, g) => s + g.qty * (R.price.legs[g.name
 function notice(message, bad = false) {
   const out = [];
   if (message) out.push(['bad', (bad ? '✕ ' : '') + message]);
-  for (const n of R.deck?.notices ?? []) out.push(['', '! ' + n]);
+  for (const n of R.price?.notices ?? R.deck?.notices ?? []) out.push(['', '! ' + n]);
   if (R.cloud?.why) out.push(['', `! ${R.cloud.why}; paths were drawn in float64 on the CPU`]);
   for (const w of R.calibration?.data?.warnings ?? []) out.push(['bad', '! ' + w]);
   $('notices').innerHTML = out.map(([c, t]) => `<p class="${c}">${esc(t)}</p>`).join(''); $('notices').hidden = !out.length;

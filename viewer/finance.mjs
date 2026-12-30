@@ -557,6 +557,14 @@ function hestonGrid(m, g) {
   return jump && (g.barrier[0] === 'u' ? m.rho < 0 : m.rho > 0) ? [880, 240, 300] : [440, 80, 100];
 }
 
+// What to say where the finer grid is not fine enough either. Halving it moves the price: in 28 decks solved on a grid finer still,
+// by more than 1.8e-3 wherever the price was off by more than 1e-3, and in one where it was off by 0.96e-3.
+function doubt(m, g, pv) {
+  if (m.kind !== 'heston' || hestonGrid(m, g)[0] === 440) return null;
+  const moved = abs(twoGrids((...grid) => pde2d(m, g, ...grid, false), ...hestonGrid(m, g).map(n => n / 2)).PV - pv);
+  return moved > 1.8e-3 ? `${g.name}: the PDE price may be off by about ${+moved.toPrecision(1)}, more than the usual 0.001: the variance is low and volatile, and the value jumps at the barrier. The limits checked there are 0.003 over one year and 0.01 over three` : null;
+}
+
 // `surface`: one grid only, with the whole solution.
 export function pde(m, g, o = DEFAULTS.pde, surface = false) {
   if (RATES.has(m.kind)) return pdeRates(m, g, Math.trunc(o.nx), Math.trunc(o.nt));
@@ -1244,6 +1252,7 @@ export function price(deck, mc = monteCarlo(deck)) {
     const res = {closed: closed(m, g, deck.assets, deck.corr), pde: pde(m, g, deck.pde), mc: mc?.legs[g.name] ?? null};
     if (res.pde) { delete res.pde.read; delete res.pde.plain; }
     res.best = res.closed ?? res.pde ?? res.mc; out.legs[g.name] = res;
+    const why = res.pde && doubt(m, g, res.pde.PV); if (why) out.notices.push(why);
   }
   if (mc) { const {legs: _, ...rest} = mc; out.mc = rest; }
   out.total = Object.fromEntries(NAMES.map(n => [n, deck.legs.reduce((s, g) => s + g.qty * (out.legs[g.name].best?.[n] ?? NaN), 0)]));
