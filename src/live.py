@@ -99,6 +99,24 @@ one("geo_asian", "S K T r q sigma phi M", GREEKS)
 one("look_fixed", "S K T r q sigma phi", GREEKS)
 one("look_float", "S T r q sigma phi", GREEKS)
 one("margrabe", "S1 S2 T q1 q2 s1 s2 rho", ["", "S1", "S2", "s1", "s2", "rho", "T"])
+# several assets: early exercise, its dual, and the cross-Greeks
+bundle("asset_at", "S0 r q sigma t W", ("gbm_flow", "S0 r q sigma t W", [""]))
+one("mm_call", "x K tau r q sigma phi", [""])
+one("mm_swap", "x1 x2 tau q1 q2 s1 s2 rho", [""])
+one("mm_above", "x K tau r q sigma", [""])
+bundle("mm_call_d", "x K tau r q sigma phi", ("mm_call", "x K tau r q sigma phi", ["", "x", "x x"]))
+bundle("mm_swap_d", "x1 x2 tau q1 q2 s1 s2 rho", ("mm_swap", "x1 x2 tau q1 q2 s1 s2 rho", ["", "x1", "x2", "x1 x1", "x1 x2", "x2 x2"]))
+bundle("mm_above_d", "x K tau r q sigma", ("mm_above", "x K tau r q sigma", ["", "x", "x x"]))
+one("wick2", "a b tab", [""])
+bundle("wick2_d", "a b tab", ("wick2", "a b tab", ["", "a", "b", "a b"]))
+one("pay_option", "X K phi", [""])
+one("pay_range", "lowest highest lo hi", [""])
+one("pay_called", "lowest trigger gain", [""])
+one("pay_autocall", "lowest trigger protect K gain", [""])
+MAL = "ei ej si sj vi vj dt wi wj ui uj Pii Pij Pjj"
+bundle("mal_first", MAL, ("mal_pair", MAL, ["", "ei", "ei ei", "ei ej"]))    # the first step's weights for Delta and Gamma
+bundle("mal_sigma", MAL, ("mal_pair", MAL, ["", "si"]))
+bundle("mal_corr", "e ui uj Pii Pij Pjj", ("mal_corr", "e ui uj Pii Pij Pjj", ["", "e"]))
 one("vasicek_zcb", "r0 kappa theta sigma T", ["", "r0", "r0 r0", "sigma", "T"])
 one("cir_zcb", "r0 kappa theta sigma T", ["", "r0", "r0 r0", "sigma", "T"])
 one("bond_option", "PT PU K kappa sigma T tau phi", ["", "PT", "PU", "sigma"])
@@ -117,7 +135,8 @@ one("merton_lewis", "S K T r q sigma lam muj sigj u", [*GREEKS, "K", "K K", "lam
 one("kou_lewis", "S K T r q sigma lam p eta1 eta2 u", [*GREEKS, "K", "K K", "lam"])
 bundle("fp_heston", "v kappa theta xi rho", ("fp_y_mu", "v kappa theta xi rho", [""]), ("fp_y_a", "v rho", [""]))
 
-ON_GPU = {"gbm_step", "cev_step", "cev_w", "cev_zero", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step"}
+ON_GPU = {"gbm_step", "cev_step", "cev_w", "cev_zero", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step",
+          "asset_at", "mm_call", "mm_swap", "mm_above", "wick2", "pay_option", "pay_range", "pay_called", "pay_autocall", "mal_first", "mal_sigma", "mal_corr"}
 
 
 def find_sel2metal() -> str:

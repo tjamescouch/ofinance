@@ -367,3 +367,33 @@ kou_lewis(S, K, T, r, q, sigma, lam, p, eta1, eta2, u) =
 -- y = log(S/F) - (rho/xi) v has no noise in common with v, so its Fokker-Planck operator has no cross term.
 fp_y_mu(v, kappa, theta, xi, rho) = 0.0 - 0.5 * v - rho / xi * ou_mu(v, kappa, theta)
 fp_y_a(v, rho) = 0.5 * (1.0 - rho * rho) * v
+
+-- 11. Several assets ---------------------------------------------------------------------------------------
+-- x is a log price. Discounted, each of these is a martingale in t: an option on one asset or on a product of powers of assets, the
+-- right to swap one asset for another, and a digital. Early exercise is fitted with them, and their moves make the dual martingale.
+mm_call(x, K, tau, r, q, sigma, phi) = bs(exp(x), K, max(tau, 1e-9), r, q, sigma, phi)
+mm_swap(x1, x2, tau, q1, q2, s1, s2, rho) = margrabe(exp(x1), exp(x2), max(tau, 1e-9), q1, q2, s1, s2, rho)
+mm_above(x, K, tau, r, q, sigma) = bs_digital(exp(x), K, max(tau, 1e-9), r, q, sigma, 1.0)
+-- A product of Brownian motions less what it is expected to gather: tab is t times their correlation.
+wick2(a, b, tab) = a * b - tab
+
+-- What the legs pay. lowest and highest are over the assets, each times its weight.
+pay_option(X, K, phi) = max(phi * (X - K), 0.0)
+pay_range(lowest, highest, lo, hi) = (lowest >= lo) * (highest <= hi)
+-- An autocall per unit of notional: gain is the coupon earned so far. Below the trigger at the end, the notional comes back whole
+-- above the protection level, and below it in proportion to the lowest asset.
+pay_called(lowest, trigger, gain) = (lowest >= trigger) * (1.0 + gain)
+pay_autocall(lowest, trigger, protect, K, gain) =
+  pay_called(lowest, trigger, gain) + (lowest < trigger) * ((lowest >= protect) + (lowest < protect) * min(1.0, lowest / K))
+
+-- Malliavin weights. One step moves the assets by correlated normals w with correlation C = L L'. With P = C^-1 and u = P w, both from
+-- the inverted Cholesky factor, this is the density of the step as assets i and j see it, over what it was: ei and ej shift their
+-- log prices at the start, and si and sj replace the volatilities vi and vj. Its derivatives at no change are the weights.
+mal_pair(ei, ej, si, sj, vi, vj, dt, wi, wj, ui, uj, Pii, Pij, Pjj) =
+  exp(0.0 - ui * a - uj * b - 0.5 * Pii * a * a - Pij * a * b - 0.5 * Pjj * b * b) * vi * vj / (si * sj)
+  where a = ((wi * vi * sqrt(dt) - 0.5 * vi * vi * dt - ei) + 0.5 * si * si * dt) / (si * sqrt(dt)) - wi
+        b = ((wj * vj * sqrt(dt) - 0.5 * vj * vj * dt - ej) + 0.5 * sj * sj * dt) / (sj * sqrt(dt)) - wj
+-- The same with e added to the correlation of i and j, by Woodbury's identity.
+mal_corr(e, ui, uj, Pii, Pij, Pjj) =
+  exp(0.5 * (2.0 * e * ui * uj * (1.0 + e * Pij) - e * e * (Pii * uj * uj + Pjj * ui * ui)) / det) / sqrt(det)
+  where det = (1.0 + e * Pij) * (1.0 + e * Pij) - e * e * Pii * Pjj

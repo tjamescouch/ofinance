@@ -6566,6 +6566,711 @@ def margrabe(S1, S2, T, q1, q2, s1, s2, rho):
     return (t36, t57, t72, t97, t117, t138, t166,)
 
 
+def asset_at(S0, r, q, sigma, t, W):
+    t0 = r - q
+    t1 = 0.5 * sigma
+    t2 = t1 * sigma
+    t3 = t0 - t2
+    t4 = t3 * t
+    t5 = W * sigma
+    t6 = t4 + t5
+    t7 = np.exp(t6)
+    t8 = t7 * S0
+    return (t8,)
+
+
+def mm_call(x, K, tau, r, q, sigma, phi):
+    t0 = np.exp(x)
+    t1 = np.maximum(tau, 1e-09)
+    t2 = t1 * q
+    t3 = -t2
+    t4 = np.exp(t3)
+    t5 = t0 * t4
+    t6 = t0 / K
+    t7 = np.log(t6)
+    t8 = r - q
+    t9 = 0.5 * sigma
+    t10 = t9 * sigma
+    t11 = t8 + t10
+    t12 = t1 * t11
+    t13 = t7 + t12
+    t14 = np.sqrt(t1)
+    t15 = t14 * sigma
+    t16 = t13 / t15
+    t17 = t16 * phi
+    t18 = t17 / 1.4142135623730951
+    t19 = erf(t18)
+    t20 = 1.0 + t19
+    t21 = 0.5 * t20
+    t22 = t5 * t21
+    t23 = t1 * r
+    t24 = -t23
+    t25 = np.exp(t24)
+    t26 = t25 * K
+    t27 = t16 - t15
+    t28 = t27 * phi
+    t29 = t28 / 1.4142135623730951
+    t30 = erf(t29)
+    t31 = 1.0 + t30
+    t32 = 0.5 * t31
+    t33 = t26 * t32
+    t34 = t22 - t33
+    t35 = t34 * phi
+    return (t35,)
+
+
+def mm_swap(x1, x2, tau, q1, q2, s1, s2, rho):
+    t0 = np.exp(x1)
+    t1 = np.exp(x2)
+    t2 = np.maximum(tau, 1e-09)
+    t3 = t2 * q1
+    t4 = -t3
+    t5 = np.exp(t4)
+    t6 = t0 * t5
+    t7 = t0 / t1
+    t8 = np.log(t7)
+    t9 = q2 - q1
+    t10 = t2 * t9
+    t11 = t8 + t10
+    t12 = s1 * s1
+    t13 = s2 * s2
+    t14 = t12 + t13
+    t15 = 2.0 * rho
+    t16 = t15 * s1
+    t17 = t16 * s2
+    t18 = t14 - t17
+    t19 = t2 * t18
+    t20 = np.sqrt(t19)
+    t21 = t11 / t20
+    t22 = t20 * 0.5
+    t23 = t21 + t22
+    t24 = t23 / 1.4142135623730951
+    t25 = erf(t24)
+    t26 = 1.0 + t25
+    t27 = 0.5 * t26
+    t28 = t6 * t27
+    t29 = t2 * q2
+    t30 = -t29
+    t31 = np.exp(t30)
+    t32 = t1 * t31
+    t33 = t23 - t20
+    t34 = t33 / 1.4142135623730951
+    t35 = erf(t34)
+    t36 = 1.0 + t35
+    t37 = 0.5 * t36
+    t38 = t32 * t37
+    t39 = t28 - t38
+    return (t39,)
+
+
+def mm_above(x, K, tau, r, q, sigma):
+    t0 = np.exp(x)
+    t1 = np.maximum(tau, 1e-09)
+    t2 = t1 * r
+    t3 = -t2
+    t4 = np.exp(t3)
+    t5 = t0 / K
+    t6 = np.log(t5)
+    t7 = r - q
+    t8 = 0.5 * sigma
+    t9 = t8 * sigma
+    t10 = t7 + t9
+    t11 = t1 * t10
+    t12 = t6 + t11
+    t13 = np.sqrt(t1)
+    t14 = t13 * sigma
+    t15 = t12 / t14
+    t16 = t15 - t14
+    t17 = t16 / 1.4142135623730951
+    t18 = erf(t17)
+    t19 = 1.0 + t18
+    t20 = 0.5 * t19
+    t21 = t4 * t20
+    return (t21,)
+
+
+def mm_call_d(x, K, tau, r, q, sigma, phi):
+    t0 = np.exp(x)
+    t1 = np.maximum(tau, 1e-09)
+    t2 = t1 * q
+    t3 = -t2
+    t4 = np.exp(t3)
+    t5 = t0 * t4
+    t6 = t0 / K
+    t7 = np.log(t6)
+    t8 = r - q
+    t9 = 0.5 * sigma
+    t10 = t9 * sigma
+    t11 = t8 + t10
+    t12 = t1 * t11
+    t13 = t7 + t12
+    t14 = np.sqrt(t1)
+    t15 = t14 * sigma
+    t16 = t13 / t15
+    t17 = t16 * phi
+    t18 = t17 / 1.4142135623730951
+    t19 = erf(t18)
+    t20 = 1.0 + t19
+    t21 = 0.5 * t20
+    t22 = t5 * t21
+    t23 = t1 * r
+    t24 = -t23
+    t25 = np.exp(t24)
+    t26 = t25 * K
+    t27 = t16 - t15
+    t28 = t27 * phi
+    t29 = t28 / 1.4142135623730951
+    t30 = erf(t29)
+    t31 = 1.0 + t30
+    t32 = 0.5 * t31
+    t33 = t26 * t32
+    t34 = t22 - t33
+    t35 = t34 * phi
+    t36 = t6 / t6
+    t37 = t36 / t15
+    t38 = t37 * phi
+    t39 = t38 / 1.4142135623730951
+    t40 = t18 * t18
+    t41 = -t40
+    t42 = np.exp(t41)
+    t43 = 1.1283791670955126 * t42
+    t44 = t39 * t43
+    t45 = 0.5 * t44
+    t46 = t5 * t45
+    t47 = t22 + t46
+    t48 = t29 * t29
+    t49 = -t48
+    t50 = np.exp(t49)
+    t51 = 1.1283791670955126 * t50
+    t52 = t39 * t51
+    t53 = 0.5 * t52
+    t54 = t26 * t53
+    t55 = t47 - t54
+    t56 = t55 * phi
+    t57 = t6 * t6
+    t58 = t57 / t57
+    t59 = t36 - t58
+    t60 = t59 / t15
+    t61 = t60 * phi
+    t62 = t61 / 1.4142135623730951
+    t63 = t18 * t39
+    t64 = t63 + t63
+    t65 = -t64
+    t66 = t65 * t42
+    t67 = t66 * 1.1283791670955126
+    t68 = t67 * t39
+    t69 = t62 * t43
+    t70 = t68 + t69
+    t71 = t70 * 0.5
+    t72 = t71 * t5
+    t73 = t72 + t46
+    t74 = t73 + t47
+    t75 = t29 * t39
+    t76 = t75 + t75
+    t77 = -t76
+    t78 = t77 * t50
+    t79 = t78 * 1.1283791670955126
+    t80 = t79 * t39
+    t81 = t62 * t51
+    t82 = t80 + t81
+    t83 = t82 * 0.5
+    t84 = t83 * t26
+    t85 = t74 - t84
+    t86 = t85 * phi
+    return (t35, t56, t86,)
+
+
+def mm_swap_d(x1, x2, tau, q1, q2, s1, s2, rho):
+    t0 = np.exp(x1)
+    t1 = np.exp(x2)
+    t2 = np.maximum(tau, 1e-09)
+    t3 = t2 * q1
+    t4 = -t3
+    t5 = np.exp(t4)
+    t6 = t0 * t5
+    t7 = t0 / t1
+    t8 = np.log(t7)
+    t9 = q2 - q1
+    t10 = t2 * t9
+    t11 = t8 + t10
+    t12 = s1 * s1
+    t13 = s2 * s2
+    t14 = t12 + t13
+    t15 = 2.0 * rho
+    t16 = t15 * s1
+    t17 = t16 * s2
+    t18 = t14 - t17
+    t19 = t2 * t18
+    t20 = np.sqrt(t19)
+    t21 = t11 / t20
+    t22 = t20 * 0.5
+    t23 = t21 + t22
+    t24 = t23 / 1.4142135623730951
+    t25 = erf(t24)
+    t26 = 1.0 + t25
+    t27 = 0.5 * t26
+    t28 = t6 * t27
+    t29 = t2 * q2
+    t30 = -t29
+    t31 = np.exp(t30)
+    t32 = t1 * t31
+    t33 = t23 - t20
+    t34 = t33 / 1.4142135623730951
+    t35 = erf(t34)
+    t36 = 1.0 + t35
+    t37 = 0.5 * t36
+    t38 = t32 * t37
+    t39 = t28 - t38
+    t40 = t7 / t7
+    t41 = t40 / t20
+    t42 = t41 / 1.4142135623730951
+    t43 = t24 * t24
+    t44 = -t43
+    t45 = np.exp(t44)
+    t46 = 1.1283791670955126 * t45
+    t47 = t42 * t46
+    t48 = 0.5 * t47
+    t49 = t6 * t48
+    t50 = t28 + t49
+    t51 = t34 * t34
+    t52 = -t51
+    t53 = np.exp(t52)
+    t54 = 1.1283791670955126 * t53
+    t55 = t42 * t54
+    t56 = 0.5 * t55
+    t57 = t32 * t56
+    t58 = t50 - t57
+    t59 = t1 * t1
+    t60 = t0 * t1
+    t61 = t60 / t59
+    t62 = -t61
+    t63 = t62 / t7
+    t64 = t63 / t20
+    t65 = t64 / 1.4142135623730951
+    t66 = t65 * t46
+    t67 = 0.5 * t66
+    t68 = t6 * t67
+    t69 = t65 * t54
+    t70 = 0.5 * t69
+    t71 = t32 * t70
+    t72 = t38 + t71
+    t73 = t68 - t72
+    t74 = t7 * t7
+    t75 = t74 / t74
+    t76 = t40 - t75
+    t77 = t76 / t20
+    t78 = t77 / 1.4142135623730951
+    t79 = t24 * t42
+    t80 = t79 + t79
+    t81 = -t80
+    t82 = t81 * t45
+    t83 = t82 * 1.1283791670955126
+    t84 = t83 * t42
+    t85 = t78 * t46
+    t86 = t84 + t85
+    t87 = t86 * 0.5
+    t88 = t87 * t6
+    t89 = t88 + t49
+    t90 = t89 + t50
+    t91 = t34 * t42
+    t92 = t91 + t91
+    t93 = -t92
+    t94 = t93 * t53
+    t95 = t94 * 1.1283791670955126
+    t96 = t95 * t42
+    t97 = t78 * t54
+    t98 = t96 + t97
+    t99 = t98 * 0.5
+    t100 = t99 * t32
+    t101 = t90 - t100
+    t102 = t7 * t62
+    t103 = t102 / t74
+    t104 = t63 - t103
+    t105 = t104 / t20
+    t106 = t105 / 1.4142135623730951
+    t107 = t24 * t65
+    t108 = t107 + t107
+    t109 = -t108
+    t110 = t109 * t45
+    t111 = t110 * 1.1283791670955126
+    t112 = t111 * t42
+    t113 = t106 * t46
+    t114 = t112 + t113
+    t115 = t114 * 0.5
+    t116 = t115 * t6
+    t117 = t116 + t68
+    t118 = t34 * t65
+    t119 = t118 + t118
+    t120 = -t119
+    t121 = t120 * t53
+    t122 = t121 * 1.1283791670955126
+    t123 = t122 * t42
+    t124 = t106 * t54
+    t125 = t123 + t124
+    t126 = t125 * 0.5
+    t127 = t126 * t32
+    t128 = t127 + t57
+    t129 = t117 - t128
+    t130 = t59 + t59
+    t131 = t59 * t59
+    t132 = t130 * t60
+    t133 = t132 / t131
+    t134 = t61 - t133
+    t135 = -t134
+    t136 = t135 / t7
+    t137 = t62 * t62
+    t138 = t137 / t74
+    t139 = t136 - t138
+    t140 = t139 / t20
+    t141 = t140 / 1.4142135623730951
+    t142 = t111 * t65
+    t143 = t141 * t46
+    t144 = t142 + t143
+    t145 = t144 * 0.5
+    t146 = t145 * t6
+    t147 = t122 * t65
+    t148 = t141 * t54
+    t149 = t147 + t148
+    t150 = t149 * 0.5
+    t151 = t150 * t32
+    t152 = t151 + t71
+    t153 = t152 + t72
+    t154 = t146 - t153
+    return (t39, t58, t73, t101, t129, t154,)
+
+
+def mm_above_d(x, K, tau, r, q, sigma):
+    t0 = np.exp(x)
+    t1 = np.maximum(tau, 1e-09)
+    t2 = t1 * r
+    t3 = -t2
+    t4 = np.exp(t3)
+    t5 = t0 / K
+    t6 = np.log(t5)
+    t7 = r - q
+    t8 = 0.5 * sigma
+    t9 = t8 * sigma
+    t10 = t7 + t9
+    t11 = t1 * t10
+    t12 = t6 + t11
+    t13 = np.sqrt(t1)
+    t14 = t13 * sigma
+    t15 = t12 / t14
+    t16 = t15 - t14
+    t17 = t16 / 1.4142135623730951
+    t18 = erf(t17)
+    t19 = 1.0 + t18
+    t20 = 0.5 * t19
+    t21 = t4 * t20
+    t22 = t5 / t5
+    t23 = t22 / t14
+    t24 = t23 / 1.4142135623730951
+    t25 = t17 * t17
+    t26 = -t25
+    t27 = np.exp(t26)
+    t28 = 1.1283791670955126 * t27
+    t29 = t24 * t28
+    t30 = 0.5 * t29
+    t31 = t4 * t30
+    t32 = t5 * t5
+    t33 = t32 / t32
+    t34 = t22 - t33
+    t35 = t34 / t14
+    t36 = t35 / 1.4142135623730951
+    t37 = t17 * t24
+    t38 = t37 + t37
+    t39 = -t38
+    t40 = t27 * t39
+    t41 = 1.1283791670955126 * t40
+    t42 = t24 * t41
+    t43 = t28 * t36
+    t44 = t42 + t43
+    t45 = 0.5 * t44
+    t46 = t4 * t45
+    return (t21, t31, t46,)
+
+
+def wick2(a, b, tab):
+    t0 = a * b
+    t1 = t0 - tab
+    return (t1,)
+
+
+def wick2_d(a, b, tab):
+    t0 = a * b
+    t1 = t0 - tab
+    return (t1, b, a, 1.0,)
+
+
+def pay_option(X, K, phi):
+    t0 = X - K
+    t1 = t0 * phi
+    t2 = np.maximum(t1, 0.0)
+    return (t2,)
+
+
+def pay_range(lowest, highest, lo, hi):
+    t0 = np.where(lo <= lowest, 1.0, 0.0)
+    t1 = np.where(highest <= hi, 1.0, 0.0)
+    t2 = t1 * t0
+    return (t2,)
+
+
+def pay_called(lowest, trigger, gain):
+    t0 = np.where(trigger <= lowest, 1.0, 0.0)
+    t1 = 1.0 + gain
+    t2 = t0 * t1
+    return (t2,)
+
+
+def pay_autocall(lowest, trigger, protect, K, gain):
+    t0 = np.where(trigger <= lowest, 1.0, 0.0)
+    t1 = 1.0 + gain
+    t2 = t0 * t1
+    t3 = np.where(lowest < trigger, 1.0, 0.0)
+    t4 = np.where(protect <= lowest, 1.0, 0.0)
+    t5 = np.where(lowest < protect, 1.0, 0.0)
+    t6 = lowest / K
+    t7 = np.minimum(1.0, t6)
+    t8 = t5 * t7
+    t9 = t4 + t8
+    t10 = t3 * t9
+    t11 = t2 + t10
+    return (t11,)
+
+
+def mal_first(ei, ej, si, sj, vi, vj, dt, wi, wj, ui, uj, Pii, Pij, Pjj):
+    t0 = vi * wi
+    t1 = np.sqrt(dt)
+    t2 = t0 * t1
+    t3 = 0.5 * vi
+    t4 = t3 * vi
+    t5 = t4 * dt
+    t6 = t2 - t5
+    t7 = t6 - ei
+    t8 = 0.5 * si
+    t9 = t8 * si
+    t10 = t9 * dt
+    t11 = t7 + t10
+    t12 = t1 * si
+    t13 = t11 / t12
+    t14 = t13 - wi
+    t15 = t14 * ui
+    t16 = -t15
+    t17 = vj * wj
+    t18 = t1 * t17
+    t19 = 0.5 * vj
+    t20 = t19 * vj
+    t21 = t20 * dt
+    t22 = t18 - t21
+    t23 = t22 - ej
+    t24 = 0.5 * sj
+    t25 = t24 * sj
+    t26 = t25 * dt
+    t27 = t23 + t26
+    t28 = t1 * sj
+    t29 = t27 / t28
+    t30 = t29 - wj
+    t31 = t30 * uj
+    t32 = t16 - t31
+    t33 = 0.5 * Pii
+    t34 = t14 * t33
+    t35 = t14 * t34
+    t36 = t32 - t35
+    t37 = t14 * Pij
+    t38 = t30 * t37
+    t39 = t36 - t38
+    t40 = 0.5 * Pjj
+    t41 = t30 * t40
+    t42 = t30 * t41
+    t43 = t39 - t42
+    t44 = np.exp(t43)
+    t45 = t44 * vi
+    t46 = t45 * vj
+    t47 = si * sj
+    t48 = t46 / t47
+    t49 = -1.0
+    t50 = t49 / t12
+    t51 = t50 * ui
+    t52 = -t51
+    t53 = t33 * t50
+    t54 = t14 * t53
+    t55 = t34 * t50
+    t56 = t54 + t55
+    t57 = t52 - t56
+    t58 = t50 * Pij
+    t59 = t30 * t58
+    t60 = t57 - t59
+    t61 = t44 * t60
+    t62 = t61 * vi
+    t63 = t62 * vj
+    t64 = t63 / t47
+    t65 = t50 * t53
+    t66 = t65 + t65
+    t67 = -t66
+    t68 = t60 * t61
+    t69 = t67 * t44
+    t70 = t68 + t69
+    t71 = t70 * vi
+    t72 = t71 * vj
+    t73 = t72 / t47
+    t74 = t49 / t28
+    t75 = t74 * uj
+    t76 = -t75
+    t77 = t74 * t37
+    t78 = t76 - t77
+    t79 = t74 * t40
+    t80 = t79 * t30
+    t81 = t74 * t41
+    t82 = t80 + t81
+    t83 = t78 - t82
+    t84 = t83 * t44
+    t85 = t74 * t58
+    t86 = -t85
+    t87 = t84 * t60
+    t88 = t86 * t44
+    t89 = t87 + t88
+    t90 = t89 * vi
+    t91 = t90 * vj
+    t92 = t91 / t47
+    return (t48, t64, t73, t92,)
+
+
+def mal_sigma(ei, ej, si, sj, vi, vj, dt, wi, wj, ui, uj, Pii, Pij, Pjj):
+    t0 = vi * wi
+    t1 = np.sqrt(dt)
+    t2 = t0 * t1
+    t3 = 0.5 * vi
+    t4 = t3 * vi
+    t5 = t4 * dt
+    t6 = t2 - t5
+    t7 = t6 - ei
+    t8 = 0.5 * si
+    t9 = t8 * si
+    t10 = t9 * dt
+    t11 = t7 + t10
+    t12 = t1 * si
+    t13 = t11 / t12
+    t14 = t13 - wi
+    t15 = t14 * ui
+    t16 = -t15
+    t17 = vj * wj
+    t18 = t1 * t17
+    t19 = 0.5 * vj
+    t20 = t19 * vj
+    t21 = t20 * dt
+    t22 = t18 - t21
+    t23 = t22 - ej
+    t24 = 0.5 * sj
+    t25 = t24 * sj
+    t26 = t25 * dt
+    t27 = t23 + t26
+    t28 = t1 * sj
+    t29 = t27 / t28
+    t30 = t29 - wj
+    t31 = t30 * uj
+    t32 = t16 - t31
+    t33 = 0.5 * Pii
+    t34 = t14 * t33
+    t35 = t14 * t34
+    t36 = t32 - t35
+    t37 = t14 * Pij
+    t38 = t30 * t37
+    t39 = t36 - t38
+    t40 = 0.5 * Pjj
+    t41 = t30 * t40
+    t42 = t30 * t41
+    t43 = t39 - t42
+    t44 = np.exp(t43)
+    t45 = t44 * vi
+    t46 = t45 * vj
+    t47 = si * sj
+    t48 = t46 / t47
+    t49 = t8 + t8
+    t50 = t49 * dt
+    t51 = t12 * t12
+    t52 = t50 / t12
+    t53 = t1 * t11
+    t54 = t53 / t51
+    t55 = t52 - t54
+    t56 = t55 * ui
+    t57 = -t56
+    t58 = t33 * t55
+    t59 = t14 * t58
+    t60 = t34 * t55
+    t61 = t60 + t59
+    t62 = t57 - t61
+    t63 = t55 * Pij
+    t64 = t63 * t30
+    t65 = t62 - t64
+    t66 = t65 * t44
+    t67 = t66 * vi
+    t68 = t67 * vj
+    t69 = t47 * t47
+    t70 = t68 / t47
+    t71 = t46 * sj
+    t72 = t71 / t69
+    t73 = t70 - t72
+    return (t48, t73,)
+
+
+def mal_corr(e, ui, uj, Pii, Pij, Pjj):
+    t0 = 2.0 * e
+    t1 = t0 * ui
+    t2 = t1 * uj
+    t3 = Pij * e
+    t4 = 1.0 + t3
+    t5 = t2 * t4
+    t6 = e * e
+    t7 = Pii * uj
+    t8 = t7 * uj
+    t9 = Pjj * ui
+    t10 = t9 * ui
+    t11 = t8 + t10
+    t12 = t6 * t11
+    t13 = t5 - t12
+    t14 = 0.5 * t13
+    t15 = t4 * t4
+    t16 = t6 * Pii
+    t17 = t16 * Pjj
+    t18 = t15 - t17
+    t19 = t14 / t18
+    t20 = np.exp(t19)
+    t21 = np.sqrt(t18)
+    t22 = t20 / t21
+    t23 = 2.0 * ui
+    t24 = t23 * uj
+    t25 = t4 * t24
+    t26 = t2 * Pij
+    t27 = t25 + t26
+    t28 = e + e
+    t29 = t11 * t28
+    t30 = t27 - t29
+    t31 = 0.5 * t30
+    t32 = t4 * Pij
+    t33 = t32 + t32
+    t34 = t28 * Pii
+    t35 = t34 * Pjj
+    t36 = t33 - t35
+    t37 = t18 * t18
+    t38 = t31 / t18
+    t39 = t14 * t36
+    t40 = t39 / t37
+    t41 = t38 - t40
+    t42 = t20 * t41
+    t43 = np.where(0.0 < t21, 1.0, 0.0)
+    t44 = np.where(t43 != 0, t21, 1.0)
+    t45 = 2.0 * t44
+    t46 = t36 / t45
+    t47 = np.where(t43 != 0, t46, 0.0)
+    t48 = t21 * t21
+    t49 = t42 / t21
+    t50 = t20 * t47
+    t51 = t50 / t48
+    t52 = t49 - t51
+    return (t22, t52,)
+
+
 def vasicek_zcb(r0, kappa, theta, sigma, T):
     t0 = 0.5 * sigma
     t1 = t0 * sigma

@@ -22,6 +22,10 @@ POINT = {"S": 104.0, "S0": 100.0, "S1": 97.0, "S2": 92.0, "St": 108.0, "Sref": 9
 LOCAL = {"svi": {"a": 0.02, "b": 0.1, "rho": -0.4}, "bond_option": {"K": 0.9, "sigma": 0.012, "kappa": 0.4}, "vasicek_zcb": {"sigma": 0.012, "theta": 0.045}, "cir_zcb": {"sigma": 0.08, "theta": 0.045},
          "sabr_w": {"beta": 0.6}, "sabr_step": {"a": 0.2}, "sabr_tv": {"a": 0.2}, "geo_asian": {}, "look_fixed": {"K": 107.0}, "ou_step": {"sigma": 0.012}, "hw_shift": {"sigma": 0.012}}
 LOCAL |= dict.fromkeys(("cev_zero", "cev_zero_d", "cev_zero_tan"), {"lo": -9.2, "l": -5.8, "h": 0.13, "beta0": 0.58, "a0": -0.2, "a1": 1e-3, "a2": 4e-4, "a3": 2e-4, "b0": -0.13, "b1": -2e-3, "b2": 3e-4, "b3": 1e-4, "da": 0.3, "db": -0.2})
+LOGS = {"x": 4.6, "x1": 4.6, "x2": 4.5}
+LOCAL |= {"asset_at": {"W": 0.3}, "mm_call": LOGS, "mm_call_d": LOGS, "mm_above": LOGS, "mm_above_d": LOGS, "mm_swap": LOGS, "mm_swap_d": LOGS} | dict.fromkeys(("wick2", "wick2_d"), {"a": 0.4, "b": -0.7, "tab": 0.1})
+LOCAL |= {"pay_option": {"X": 104.0}} | dict.fromkeys(("pay_range", "pay_called", "pay_autocall"), {"lowest": 71.0, "highest": 118.0, "lo": 70.0, "hi": 120.0, "trigger": 100.0, "protect": 80.0, "gain": 0.1})
+LOCAL |= dict.fromkeys(("mal_first", "mal_sigma", "mal_corr"), {"ei": 0.0, "ej": 0.0, "si": 0.2, "vi": 0.2, "sj": 0.3, "vj": 0.3, "dt": 0.25, "wi": 0.8, "wj": -0.5, "ui": 1.4, "uj": -1.2, "Pii": 1.4, "Pij": -0.6, "Pjj": 1.3, "e": 0.0})
 
 
 def rows():
