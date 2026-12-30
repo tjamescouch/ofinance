@@ -80,6 +80,13 @@ def test_presets_warnings_and_refusals(page):
     assert "sigma must be positive" in page["refused"][0] and "no .model" in page["empty"]
 
 
+def test_several_assets_show_their_bounds_and_cross_greeks(page):
+    first, worst = page["several"]
+    assert " to " in first["table"] and first["rows"] == 4 and first["name"].startswith("NOTE") and worst["name"].startswith("WORST")
+    assert first["heads"] == ["Asset", "Delta", "Vega"] + [f"{n} {a}" for n in ("Γ", "∂ρ") for a in ("OIL", "BANK", "CHIP", "FOOD")]
+    assert "several assets: WebGPU" in first["ledger"] or ("several assets: float64 CPU" in first["ledger"] and "priced in float64 on the CPU" in first["notices"])
+
+
 def test_a_share_link_opens_the_same_deck(page):
     assert page["link"] == "the link is in the address bar"
     assert page["hash"].startswith("#deck=") and page["shared"] == page["key"]

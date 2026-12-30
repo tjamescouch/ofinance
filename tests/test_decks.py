@@ -23,6 +23,11 @@ REFUSED = {
     SABR + "A 1 call K=100 T=1 barrier=up-out B=120 rebate=2": "rebates are unsupported under sabr", SABR + "A 1 put K=100 T=1 ex=american": "early exercise is unsupported under sabr",
     SABR + "A 1 call K=100 T=1\nB 1 call K=100 T=2": "same T", HESTON.replace("-0.7", "-1") + CALL: "rho must be inside (-1, 1)",
     BASKET + ".corr X Y 0.9\n.corr Y Z 0.9\n.corr X Z -0.9\nA 1 basket-call K=290 T=1": "not positive semidefinite (eigenvalue -0.8", BASKET + ".corr X Y 1.2\nA 1 basket-call K=290 T=1": "outside [-1, 1]",
+    BASKET + "A 1 worstof-put K=90 T=1 ex=american": "use ex=bermudan dates=N", BASKET + "A 1 basket-put K=290 T=1 avg=median": "avg", GBM + "A 1 autocall T=1 dates=4 K=100 trigger=100 protect=60 coupon=0.1": "autocall is unsupported under gbm",
+    BASKET + "A 1 autocall T=1 dates=4 K=100 trigger=100 coupon=0.1": "needs protect", BASKET + "A 1 autocall T=1 dates=4 K=100 trigger=90 protect=95 coupon=0.1": "protect",
+    BASKET + "A 1 range-accrual T=1 obs=10 dates=4 lo=70 hi=130 coupon=0.1": "obs", BASKET + "A 1 range-accrual T=1 obs=8 dates=4 lo=130 hi=70 coupon=0.1": "lo", BASKET + "A 1 range-accrual T=1 obs=128 dates=4 lo=70 hi=130 coupon=0.1": "obs",
+    BASKET + "A 1 basket-put K=290 T=1 trigger=3": "trigger", BASKET + "".join(f".asset A{i} S0=100 sigma=0.2\n" for i in range(6)) + "A 1 worstof-put K=90 T=1 ex=bermudan dates=4": "up to 8 assets, not 9",
+    ".model basket r=0.05\n.asset X S0=100 sigma=0.2\n.asset Y S0=95 sigma=0.3\nA 1 exchange T=1 ex=bermudan dates=4": "early exercise goes on call and put",
 }
 
 
