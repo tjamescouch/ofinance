@@ -59,7 +59,7 @@ Spreads and straddles are several legs. What an engine cannot price is refused b
 
 ### Greeks
 
-Vega, Vanna and Volga are per 1.00 of volatility, Theta is per year, Rho per 1.00 of rate. Under Heston, Vega is the derivative by √v0. On several assets the table's Delta is the first asset's. A second table gives the chosen leg's Delta and Vega for every asset, Γ for every pair of assets, and ∂ρ, the derivative by their correlation; hover for the ±. For a bond, Rho and Gamma are the first and second derivatives by today's short rate.
+Vega, Vanna and Volga are per 1.00 of volatility, Theta is per year, Rho per 1.00 of rate. Under Heston, Vega is the derivative by √v0. On several assets the table's Delta is the first asset's, with its name beside it. A second table gives the chosen leg's Delta and Vega for every asset, Γ for every pair of assets, and ∂ρ, the derivative by their correlation; hover for the ±. One that its ± cannot tell from zero is dimmed, with the ± beside it. For a bond, Rho and Gamma are the first and second derivatives by today's short rate.
 
 ## The workbench
 
@@ -83,6 +83,7 @@ SEL2METAL=path/to/sel2metal .venv/bin/python src/live.py
 - **Early exercise on several assets** regresses the value one date later on the features now and on their moves over the step. The features are martingales with formulas: options on each asset, swaps between them, and an option on a lognormal stand-in for the basket. The first part says when to exercise; the second is a hedge. The normal equations of every date are factorized at once by Cholesky's method. The rule is then used on fresh paths, less the hedge's gains, for a **lower bound**; the best exercise with hindsight, less the same gains, is an **upper bound** by duality. Where the issuer chooses, the two change places. The table shows what the fitted rule gives, and both bounds under it.
 - **Cross-Greeks** multiply what the hedge leaves over by Malliavin weights, built from the inverse of the correlation matrix, and add the hedge's own Greeks, which are formulas. No price is bumped, so jumps in the payoff do no harm.
 - **WebGPU** also prices every leg on up to 8 assets, with its bounds and cross-Greeks, by the same steps in float32. If it is missing, or its equations come out too close to singular, float64 on the CPU answers instead and the page says so. It draws the path cloud for every model, in about 50 ms for 65,536 paths of 64 steps on an Apple-silicon Mac, against 0.4–1.5 s on the CPU. For a basket the cloud shows the basket's value; for short rates, the rate. It also gives the cloud's density, VaR and CVaR, in float32; the summary is taken in float64. Every other price and Greek in the table comes from the float64 engines. Under SABR, baskets and short rates, so do VaR and CVaR. Without WebGPU the CPU draws the same paths, and the page says so.
+- **WebGPU is checked before it is believed**, because a driver or shader compiler can lose an instruction and raise no error; Apple's Metal compiler did so while this was built. When the page starts, two small fixed decks run in float32 and float64. Prices and bounds must agree to 1e-4 of their value, and Greeks to 1e-3 of the largest of their kind plus 0.05 standard errors; otherwise WebGPU stays off until the page is loaded again. That takes 0.3–0.7 s. The shaders differ from deck to deck, so 512 paths of every later result are replayed in float64 too, and the result is dropped if more than 2% of them differ or if the sums behind the Greeks are more than 1% out in most blocks of paths. The page then gives the reason and float64's answer.
 - **Calibration.** Several starts of bounded L-BFGS-B with the exact gradient, then a check for butterfly and calendar arbitrage.
 
 ## Accuracy
@@ -111,13 +112,13 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 
   | Leg | 3 assets | 5 assets | 8 assets | WebGPU, 3 to 8 assets | Python, 3 to 8 assets |
   |---|---|---|---|---|---|
-  | best-of call, 9 dates | 1.2% | 0.8% | 0.6% | 71–326 ms | 1.9–6.9 s |
-  | worst-of put, 9 dates | 3.6% | 2.6% | 1.8% | 71–323 ms | 2.3–6.8 s |
-  | basket put, 9 dates | 1.0% | 1.3% | 1.1% | 66–263 ms | 1.8–4.1 s |
-  | callable range accrual, 48 looks | 0.03% | 0.2% | 0.3% | 227–1226 ms | 6.4–16 s |
-  | callable autocall, 6 dates | 0.03% | 0.01% | 0.01% | 54–230 ms | 1.3–3.4 s |
+  | best-of call, 9 dates | 1.2% | 0.8% | 0.6% | 160–543 ms | 1.9–6.9 s |
+  | worst-of put, 9 dates | 3.6% | 2.6% | 1.8% | 154–541 ms | 2.3–6.8 s |
+  | basket put, 9 dates | 1.0% | 1.3% | 1.1% | 140–427 ms | 1.8–4.1 s |
+  | callable range accrual, 48 looks | 0.03% | 0.2% | 0.3% | 486–1876 ms | 6.4–16 s |
+  | callable autocall, 6 dates | 0.03% | 0.01% | 0.01% | 98–351 ms | 1.3–3.4 s |
 
-  Times are on an Apple-silicon Mac, after a first run that also compiles the shader (0.3–1.6 s). Where quadrature gives the exact value, the lower bound was within 0.15% of it, so most of the gap is above the price. The gap of a worst-of call is wider: 6.6% in one case. Without WebGPU the page needs about 18 s for the three legs of the example deck.
+  Times are on an Apple-silicon Mac. WebGPU's include the replay in float64 and were taken while the Mac was busy with other work; a leg's first run also compiles its shader, which took 0.1 s more. Where quadrature gives the exact value, the lower bound was within 0.15% of it, so most of the gap is above the price. The gap of a worst-of call is wider: 6.6% in one case. Without WebGPU the page needs about 18 s for the three legs of the example deck.
 - **Cross-Greeks** are noisier than prices, and more so with more assets or a short first step. In the same decks the standard error of the largest Γ was 2–3% of it with 3 assets and 6–18% with 8. A callable range accrual near par has Greeks near zero, which are lost in the noise. There are none when the correlation matrix is close to singular (a smallest eigenvalue under about 1e-6), nor above 8 assets.
 - **No PDE for SABR or baskets.** Early exercise of knock-ins, and rebates under jumps, are refused. A barrier option with early exercise is priced by the PDE alone.
 - **The PDE under strong jumps** can miss the 5e-4 tolerance: of 880 random Merton and Kou prices with up to three jumps a year, 875 were within it of the Fourier price, and the worst was 1.3e-3 away.
@@ -136,6 +137,6 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 | `src/run.py` | serves the workbench locally |
 | `viewer/finance.mjs`, `deck.mjs`, `special.mjs` | the browser engine |
 | `src/multiasset.py`, `viewer/multiasset.mjs`, `gpu_multiasset.mjs` | early exercise and cross-Greeks on several assets: Python, JavaScript, WebGPU |
-| `viewer/gpu.mjs`, `worker.mjs` | WebGPU paths; the background worker |
+| `viewer/gpu.mjs`, `gpu_check.mjs`, `worker.mjs` | WebGPU paths; the check that WebGPU can be trusted; the background worker |
 | `viewer/app.mjs`, `plot.mjs`, `presets.mjs`, `index.html` | the page |
 | `tests/oracle.py`, `lattice.py` | the QuantLib decks and answers; quadrature on up to three assets |

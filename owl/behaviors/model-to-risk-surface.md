@@ -15,4 +15,4 @@ interactive loop from specifying a stochastic process and multi-leg derivative s
 
 - non-positive-semidefinite correlation matrix or invalid parameter domain (`sigma <= 0`, `T <= 0`): parser refuses the deck by naming the offending parameter or negative eigenvalue before launching compute kernels.
 - Feller condition violated in Heston (`2 * kappa * theta < xi^2`): solver logs an explicit Feller-boundary notice and steps variance with full-truncation / quadratic-exponential updates so variance never turns negative or emits `NaN`.
-- WebGPU unavailable in browser: workbench falls back automatically to float64 Sobol + antithetic Web Worker Monte Carlo and PDE execution.
+- WebGPU unavailable in browser, or in disagreement with float64 under the checks of [monte-carlo-and-pde](../components/monte-carlo-and-pde.md): workbench falls back automatically to float64 Sobol + antithetic Web Worker Monte Carlo and PDE execution.
