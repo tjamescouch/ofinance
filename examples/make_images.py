@@ -110,6 +110,30 @@ def basket(deck):
     return fig
 
 
+def worst_of(deck):
+    c, g, names = deck["corr"], legs_of(deck), [x["name"] for x in deck["assets"]]
+    fig, (a, b) = figure(1, 2)
+    share, V = np.linspace(0, 1.6, 9), []
+    for x in share:    # every correlation of the deck, times x
+        d = {**deck, "legs": [g["WORST"]], "corr": np.where(np.eye(len(c)) > 0, 1.0, x * c), "mc": {**deck["mc"], "paths": 16384}}
+        V.append(f.monte_carlo(d)["legs"]["WORST"])
+    a.fill_between(share, [v["lower"] for v in V], [v["upper"] for v in V], color=DIM, lw=0)
+    a.plot(share, [v["upper"] for v in V], color=MID, lw=1.6, ls=(0, (4, 2)))
+    a.plot(share, [v["lower"] for v in V], color=INK)
+    a.axvline(1, color=DIM, lw=1.2)
+    a.text(1.03, V[0]["upper"], "this deck", color=MID, fontsize=11, va="top")
+    a.set(title="WORST between its bounds", xlabel="correlations, times", ylabel="value ($)", xlim=(0, 1.6))
+    cross = 1000 * np.array(f.monte_carlo({**deck, "legs": [g["WORST"]]})["legs"]["WORST"]["cross"]["Gamma"])
+    top = np.abs(cross).max()
+    b.imshow(np.abs(cross), cmap="gray", vmin=0, vmax=top * 1.3)
+    for i in range(len(names)):
+        for j in range(len(names)):
+            b.text(j, i, f"{cross[i][j]:.1f}", ha="center", va="center", color=BACK if abs(cross[i][j]) > 0.6 * top else INK, fontsize=13)
+    b.set(title="WORST: cross-gammas, x 1000", xticks=range(len(names)), xticklabels=names, yticks=range(len(names)), yticklabels=names)
+    b.grid(False)
+    return fig
+
+
 def bonds(deck):
     m = deck["model"]
     T = 5.0

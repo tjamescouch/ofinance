@@ -18,7 +18,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## What it does
 
 - **Models**: GBM, CEV, Heston, SABR, Merton and Kou jumps, Vasicek, CIR and Hull–White short rates, and correlated baskets.
-- **Claims**: calls, puts, digitals, forwards, Asian averages, barriers, lookbacks, American and Bermudan exercise, basket and exchange options, bonds and bond options, in any number of legs.
+- **Claims**: calls, puts, digitals, forwards, Asian averages, barriers, lookbacks, American and Bermudan exercise, basket and exchange options, Bermudan basket, best-of and worst-of options, callable range accruals and autocalls on up to 8 assets, bonds and bond options, in any number of legs.
 - **Up to three independent prices per leg**: closed form or Fourier integral, PDE, and Monte Carlo with its 95% interval, side by side.
 - **The workbench**: drag strikes on the payoff diagram, watch 65,536 WebGPU paths against the Fokker–Planck density, turn the implied and local volatility surfaces, calibrate Heston, SABR or SVI to quotes with arbitrage warnings, and see hedging error shrink as you rebalance more often. It is a static page with no server.
 
@@ -26,7 +26,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 Both engines, Python and JavaScript, are held against `QuantLib` on 300 seeded decks. Closed forms and Fourier prices agree to 1e-7 relative, PDE prices to 5e-4 (Heston's to 1e-3). Every symbolic derivative is compared with central differences to 1e-8, WebGPU paths with float64 paths, and the page is driven in headless Chrome.
 
-The deck language, tolerances and known limits are in [`docs/REFERENCE.md`](docs/REFERENCE.md); twelve decks with pictures are in [`examples/`](examples/README.md).
+The deck language, tolerances and known limits are in [`docs/REFERENCE.md`](docs/REFERENCE.md); thirteen decks with pictures are in [`examples/`](examples/README.md).
 
 For study and research. It gives no investment advice and connects to no market.
 
