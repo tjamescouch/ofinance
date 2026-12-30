@@ -9973,3 +9973,449 @@ def fp_heston(v, kappa, theta, xi, rho):
     t9 = 0.5 * t8
     t10 = t9 * v
     return (t6, t10,)
+
+
+def lv_vol(ua, ub, uc, ud, fx, ft):
+    t0 = 1.0 - ft
+    t1 = 1.0 - fx
+    t2 = t1 * ua
+    t3 = fx * ub
+    t4 = t2 + t3
+    t5 = t0 * t4
+    t6 = t1 * uc
+    t7 = fx * ud
+    t8 = t6 + t7
+    t9 = t8 * ft
+    t10 = t5 + t9
+    t11 = np.exp(t10)
+    return (t11,)
+
+
+def lv_row(nl, n0, nr, cl, c0, cr, kl, k0, kr, s, dt, th):
+    t0 = s * s
+    t1 = t0 * k0
+    t2 = t1 * k0
+    t3 = k0 - kl
+    t4 = kr - kl
+    t5 = -1.0
+    t6 = t5 / t3
+    t7 = -t6
+    t8 = t2 * t7
+    t9 = t8 / t4
+    t10 = t9 * th
+    t11 = t10 * dt
+    t12 = -t11
+    t13 = kr - k0
+    t14 = t5 / t13
+    t15 = 1.0 / t3
+    t16 = t14 - t15
+    t17 = t2 * t16
+    t18 = t17 / t4
+    t19 = t18 * th
+    t20 = t19 * dt
+    t21 = 1.0 - t20
+    t22 = 1.0 / t13
+    t23 = t2 * t22
+    t24 = t23 / t4
+    t25 = t24 * th
+    t26 = t25 * dt
+    t27 = -t26
+    t28 = 1.0 - th
+    t29 = t28 * t9
+    t30 = t29 * dt
+    t31 = -t30
+    t32 = t28 * t18
+    t33 = t32 * dt
+    t34 = t5 - t33
+    t35 = t28 * t24
+    t36 = t35 * dt
+    t37 = -t36
+    return (t12, t21, t27, t31, t34, t37,)
+
+
+def lv_step(z, nl, n0, nr, cl, c0, cr, kl, k0, kr, ua, ub, uc, ud, fx, ft, dt, th):
+    t0 = 1.0 - ft
+    t1 = 1.0 - fx
+    t2 = t1 * ua
+    t3 = fx * ub
+    t4 = t2 + t3
+    t5 = t0 * t4
+    t6 = t1 * uc
+    t7 = fx * ud
+    t8 = t6 + t7
+    t9 = t8 * ft
+    t10 = t5 + t9
+    t11 = np.exp(t10)
+    t12 = n0 - c0
+    t13 = t11 * t11
+    t14 = t13 * k0
+    t15 = t14 * k0
+    t16 = nr - n0
+    t17 = kr - k0
+    t18 = t16 / t17
+    t19 = n0 - nl
+    t20 = k0 - kl
+    t21 = t19 / t20
+    t22 = t18 - t21
+    t23 = t15 * t22
+    t24 = kr - kl
+    t25 = t23 / t24
+    t26 = t25 * th
+    t27 = 1.0 - th
+    t28 = cr - c0
+    t29 = t28 / t17
+    t30 = c0 - cl
+    t31 = t30 / t20
+    t32 = t29 - t31
+    t33 = t15 * t32
+    t34 = t33 / t24
+    t35 = t27 * t34
+    t36 = t26 + t35
+    t37 = t36 * dt
+    t38 = t12 - t37
+    t39 = t38 * z
+    t40 = -z
+    t41 = t40 * dt
+    t42 = t27 * t41
+    t43 = t42 / t24
+    t44 = t32 * t43
+    t45 = t44 * k0
+    t46 = t45 * k0
+    t47 = t46 * t11
+    t48 = t47 + t47
+    t49 = t41 * th
+    t50 = t49 / t24
+    t51 = t50 * t22
+    t52 = t51 * k0
+    t53 = t52 * k0
+    t54 = t53 * t11
+    t55 = t48 + t54
+    t56 = t54 + t55
+    t57 = t56 * t11
+    t58 = t57 * ft
+    t59 = t58 * fx
+    t60 = t58 * t1
+    t61 = t57 * t0
+    t62 = t61 * fx
+    t63 = t61 * t1
+    return (t39, t63, t62, t60, t59,)
+
+
+def lv_error(c, k, T, iv):
+    t0 = np.exp(0.0)
+    t1 = 1.0 / k
+    t2 = np.log(t1)
+    t3 = 0.5 * iv
+    t4 = t3 * iv
+    t5 = t4 * T
+    t6 = t2 + t5
+    t7 = np.sqrt(T)
+    t8 = t7 * iv
+    t9 = t6 / t8
+    t10 = t9 / 1.4142135623730951
+    t11 = erf(t10)
+    t12 = t11 + 1.0
+    t13 = 0.5 * t12
+    t14 = t0 * t13
+    t15 = t0 * k
+    t16 = t9 - t8
+    t17 = t16 / 1.4142135623730951
+    t18 = erf(t17)
+    t19 = t18 + 1.0
+    t20 = 0.5 * t19
+    t21 = t15 * t20
+    t22 = t14 - t21
+    t23 = c - t22
+    t24 = t3 + t3
+    t25 = t24 * T
+    t26 = t8 * t8
+    t27 = t25 / t8
+    t28 = t6 * t7
+    t29 = t28 / t26
+    t30 = t27 - t29
+    t31 = t30 / 1.4142135623730951
+    t32 = t10 * t10
+    t33 = -t32
+    t34 = np.exp(t33)
+    t35 = 1.1283791670955126 * t34
+    t36 = t31 * t35
+    t37 = 0.5 * t36
+    t38 = t0 * t37
+    t39 = t30 - t7
+    t40 = t39 / 1.4142135623730951
+    t41 = t17 * t17
+    t42 = -t41
+    t43 = np.exp(t42)
+    t44 = 1.1283791670955126 * t43
+    t45 = t44 * t40
+    t46 = t45 * 0.5
+    t47 = t46 * t15
+    t48 = t38 - t47
+    t49 = t23 / t48
+    return (t49,)
+
+
+def lv_misfit(c, k, T, iv, w):
+    t0 = 1.0 / k
+    t1 = np.log(t0)
+    t2 = 0.5 * iv
+    t3 = t2 * iv
+    t4 = t3 * T
+    t5 = t1 + t4
+    t6 = np.sqrt(T)
+    t7 = t6 * iv
+    t8 = t5 / t7
+    t9 = t8 / 1.4142135623730951
+    t10 = erf(t9)
+    t11 = 1.0 + t10
+    t12 = 0.5 * t11
+    t13 = t8 - t7
+    t14 = t13 / 1.4142135623730951
+    t15 = erf(t14)
+    t16 = 1.0 + t15
+    t17 = 0.5 * t16
+    t18 = t17 * k
+    t19 = t12 - t18
+    t20 = c - t19
+    t21 = t2 + t2
+    t22 = t21 * T
+    t23 = t7 * t7
+    t24 = t22 / t7
+    t25 = t5 * t6
+    t26 = t25 / t23
+    t27 = t24 - t26
+    t28 = t27 / 1.4142135623730951
+    t29 = t9 * t9
+    t30 = -t29
+    t31 = np.exp(t30)
+    t32 = 1.1283791670955126 * t31
+    t33 = t28 * t32
+    t34 = 0.5 * t33
+    t35 = t27 - t6
+    t36 = t35 / 1.4142135623730951
+    t37 = t14 * t14
+    t38 = -t37
+    t39 = np.exp(t38)
+    t40 = 1.1283791670955126 * t39
+    t41 = t36 * t40
+    t42 = 0.5 * t41
+    t43 = t42 * k
+    t44 = t34 - t43
+    t45 = t20 / t44
+    t46 = t45 * w
+    t47 = t45 * t46
+    t48 = t46 / t44
+    t49 = t48 + t48
+    return (t47, t49,)
+
+
+def lv_rough(ul, u0, ur, un, hl, hr, wb, wt, ws, wm):
+    t0 = ur - u0
+    t1 = t0 / hr
+    t2 = u0 - ul
+    t3 = t2 / hl
+    t4 = t1 - t3
+    t5 = 2.0 * t4
+    t6 = hl + hr
+    t7 = t5 / t6
+    t8 = t7 * wb
+    t9 = t7 * t8
+    t10 = un - u0
+    t11 = t10 * wt
+    t12 = t10 * t11
+    t13 = t9 + t12
+    t14 = t0 * ws
+    t15 = t0 * t14
+    t16 = t13 + t15
+    t17 = u0 * wm
+    t18 = t17 * u0
+    t19 = t16 + t18
+    t20 = t17 + t17
+    t21 = -t14
+    t22 = t20 + t21
+    t23 = t22 + t21
+    t24 = t14 + t14
+    t25 = -t11
+    t26 = t23 + t25
+    t27 = t25 + t26
+    t28 = t11 + t11
+    t29 = t8 / t6
+    t30 = 2.0 * t29
+    t31 = -t30
+    t32 = t31 / hl
+    t33 = -t32
+    t34 = t30 / hr
+    t35 = -t34
+    t36 = t32 + t35
+    t37 = t24 + t34
+    t38 = t27 + t36
+    t39 = t34 + t37
+    t40 = t36 + t38
+    t41 = t33 + t33
+    return (t19, t41, t40, t39, t28,)
+
+
+def slv_s(fl, f0, fr, kl, k0, kr, v, L):
+    t0 = L * L
+    t1 = t0 * k0
+    t2 = t1 * k0
+    t3 = k0 - kl
+    t4 = kr - kl
+    t5 = -1.0
+    t6 = t5 / t3
+    t7 = -t6
+    t8 = t2 * t7
+    t9 = t8 / t4
+    t10 = t9 * v
+    t11 = kr - k0
+    t12 = t5 / t11
+    t13 = 1.0 / t3
+    t14 = t12 - t13
+    t15 = t2 * t14
+    t16 = t15 / t4
+    t17 = t16 * v
+    t18 = 1.0 / t11
+    t19 = t2 * t18
+    t20 = t19 / t4
+    t21 = t20 * v
+    return (t10, t17, t21,)
+
+
+def slv_x(a, b, c, d, kl, k0, kr, vl, v, vr, L, xi, rho):
+    t0 = rho * xi
+    t1 = t0 * L
+    t2 = t1 * v
+    t3 = t2 * k0
+    t4 = kr - kl
+    t5 = vr - vl
+    t6 = t4 * t5
+    t7 = t3 / t6
+    return (t7,)
+
+
+def slv_v(fl, f0, fr, hl, hr, v, kappa, theta, xi):
+    t0 = theta - v
+    t1 = t0 * kappa
+    t2 = hl + hr
+    t3 = np.maximum(v, 1e-12)
+    t4 = np.sqrt(t3)
+    t5 = t4 * xi
+    t6 = 0.5 * t5
+    t7 = t5 * t6
+    t8 = -1.0
+    t9 = t8 * hr
+    t10 = t9 / hl
+    t11 = t1 * t10
+    t12 = t11 / t2
+    t13 = t8 / hl
+    t14 = -t13
+    t15 = 2.0 * t14
+    t16 = t15 / t2
+    t17 = t7 * t16
+    t18 = t12 + t17
+    t19 = t8 * hl
+    t20 = t19 / hr
+    t21 = hr / hl
+    t22 = t20 + t21
+    t23 = t1 * t22
+    t24 = t23 / t2
+    t25 = t8 / hr
+    t26 = 1.0 / hl
+    t27 = t25 - t26
+    t28 = 2.0 * t27
+    t29 = t28 / t2
+    t30 = t7 * t29
+    t31 = t24 + t30
+    t32 = hl / hr
+    t33 = t1 * t32
+    t34 = t33 / t2
+    t35 = 1.0 / hr
+    t36 = 2.0 * t35
+    t37 = t36 / t2
+    t38 = t7 * t37
+    t39 = t34 + t38
+    return (t18, t31, t39,)
+
+
+def slv_end(f0, f1, h, v, kappa, theta):
+    t0 = theta - v
+    t1 = t0 * kappa
+    t2 = -1.0
+    t3 = t1 * t2
+    t4 = t3 / h
+    t5 = t1 / h
+    return (t4, t5,)
+
+
+def slv_step(z, fl, f0, fr, y, a, b, c, d, kl, k0, kr, vl, v, vr, ua, ub, uc, ud, fx, ft, xi, rho):
+    t0 = 1.0 - ft
+    t1 = 1.0 - fx
+    t2 = t1 * ua
+    t3 = fx * ub
+    t4 = t2 + t3
+    t5 = t0 * t4
+    t6 = t1 * uc
+    t7 = fx * ud
+    t8 = t6 + t7
+    t9 = t8 * ft
+    t10 = t5 + t9
+    t11 = np.exp(t10)
+    t12 = t11 * t11
+    t13 = t12 * k0
+    t14 = t13 * k0
+    t15 = fr - f0
+    t16 = kr - k0
+    t17 = t15 / t16
+    t18 = f0 - fl
+    t19 = k0 - kl
+    t20 = t18 / t19
+    t21 = t17 - t20
+    t22 = t14 * t21
+    t23 = kr - kl
+    t24 = t22 / t23
+    t25 = t24 * v
+    t26 = t25 * z
+    t27 = rho * xi
+    t28 = t27 * t11
+    t29 = t28 * v
+    t30 = t29 * k0
+    t31 = a - b
+    t32 = t31 - c
+    t33 = t32 + d
+    t34 = t30 * t33
+    t35 = vr - vl
+    t36 = t35 * t23
+    t37 = t34 / t36
+    t38 = t37 * y
+    t39 = t38 + t26
+    t40 = y / t36
+    t41 = t33 * t40
+    t42 = t41 * k0
+    t43 = t42 * v
+    t44 = t27 * t43
+    t45 = t44 * t11
+    t46 = t45 * ft
+    t47 = t46 * fx
+    t48 = t46 * t1
+    t49 = t45 * t0
+    t50 = t49 * fx
+    t51 = t49 * t1
+    t52 = v * z
+    t53 = t52 / t23
+    t54 = t53 * t21
+    t55 = t54 * k0
+    t56 = t55 * k0
+    t57 = t56 * t11
+    t58 = t57 + t57
+    t59 = t58 * t11
+    t60 = t59 * ft
+    t61 = t60 * fx
+    t62 = t60 * t1
+    t63 = t59 * t0
+    t64 = t63 * fx
+    t65 = t63 * t1
+    t66 = t47 + t61
+    t67 = t48 + t62
+    t68 = t50 + t64
+    t69 = t51 + t65
+    return (t39, t69, t68, t67, t66,)

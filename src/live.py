@@ -117,6 +117,29 @@ one("merton_lewis", "S K T r q sigma lam muj sigj u", [*GREEKS, "K", "K K", "lam
 one("kou_lewis", "S K T r q sigma lam p eta1 eta2 u", [*GREEKS, "K", "K K", "lam"])
 bundle("fp_heston", "v kappa theta xi rho", ("fp_y_mu", "v kappa theta xi rho", [""]), ("fp_y_a", "v rho", [""]))
 
+# Volatility meshes. `chosen` lowers a line lv_x = @[x: [n]] share of the .sel by reverse mode: the share's value, then its gradient
+# in the arguments named, all from one backward pass.
+CHOSEN: dict[str, tuple[str, list[str]]] = {}
+
+
+def chosen(name: str, params: str, grads: str) -> None:
+    CHOSEN[name] = (params, grads.split())
+    bundle(name, params)
+
+
+LV = "kl k0 kr s"
+one("lv_vol", "ua ub uc ud fx ft", [""])
+one("lv_row", f"nl n0 nr cl c0 cr {LV} dt th", ["nl", "n0", "nr", "cl", "c0", "cr"])
+chosen("lv_step", "z nl n0 nr cl c0 cr kl k0 kr ua ub uc ud fx ft dt th", "ua ub uc ud")
+one("lv_error", "c k T iv", [""])
+chosen("lv_misfit", "c k T iv w", "c")
+chosen("lv_rough", "ul u0 ur un hl hr wb wt ws wm", "ul u0 ur un")
+one("slv_s", "fl f0 fr kl k0 kr v L", ["fl", "f0", "fr"])
+one("slv_x", "a b c d kl k0 kr vl v vr L xi rho", ["a"])
+one("slv_v", "fl f0 fr hl hr v kappa theta xi", ["fl", "f0", "fr"])
+one("slv_end", "f0 f1 h v kappa theta", ["f0", "f1"])
+chosen("slv_step", "z fl f0 fr y a b c d kl k0 kr vl v vr ua ub uc ud fx ft xi rho", "ua ub uc ud")
+
 ON_GPU = {"gbm_step", "cev_step", "cev_w", "cev_zero", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step"}
 
 
@@ -168,6 +191,52 @@ def read_ir(text: str, params: list[str]) -> tuple[list[tuple[str, str, list[str
         else:
             body.append(("%" + reg, op, [names.get(a, "%" + a) for a in args]))
     raise SystemExit("no forward graph in the IR:\n" + text[:800])
+
+
+def read_vjp(text: str, params: list[str], grads: list[str]) -> tuple[list[tuple[str, str, list[str]]], list[str]]:
+    """The value and the reverse-mode gradient of a selection over one vector, taken apart into scalars."""
+    body, parts, blank, inside = [], {}, set(), False
+    for s in map(str.strip, text.splitlines()):
+        if s.startswith("; target "):
+            inside = "(value + VJP grad)" in s
+        if not inside:
+            continue
+        if s.startswith("outputs:"):
+            value, _, grad = re.findall(r"%\d+", s)
+            return body, parts[value] + [parts[grad][params.index(g)] for g in grads]
+        m = re.match(r"(%\d+)\s*:\s*([^=]+)=\s*(\w+)(.*)$", s)
+        if not m:
+            continue
+        reg, shape, op, rest = m.groups()
+        shape = shape.strip()
+        n = 1 if shape == "()" else int(re.fullmatch(r"\[(\d+)\]", shape)[1])
+        used = re.findall(r"%\d+", rest)
+        assert op == "Concat" or not blank & set(used), f"{op} uses a constant that the IR does not print"
+        args = [parts[a] for a in used]
+        if op == "Param":
+            assert n == len(params), f"the selection chooses {n} numbers and live.py names {len(params)}"
+            parts[reg] = list(params)
+        elif op == "Slice":
+            a, b = map(int, re.search(r"axis=0,\s*(\d+)\.\.(\d+)", rest).groups())
+            parts[reg] = args[0][a:b]
+        elif op in ("Reshape", "Broadcast"):
+            parts[reg] = args[0] * (n // len(args[0]))
+        elif op == "Concat":
+            parts[reg] = [x for a in args for x in a]
+        elif op == "Const" and "[" not in rest:    # over four numbers long: the zeros around the gradient of a slice
+            blank.add(reg)
+            parts[reg] = [f"{reg}_{i}" for i in range(n)]
+            body += [(r, op, ["0.0"]) for r in parts[reg]]
+        elif op == "Const":
+            given = [repr(constant(c.strip())) for c in re.search(r"\[([^\]]+)\]", rest)[1].split(",")]
+            parts[reg] = [f"{reg}_{i}" for i in range(n)]
+            body += [(r, op, [c]) for r, c in zip(parts[reg], given * (n // len(given)))]
+        elif op in JS:
+            parts[reg] = [f"{reg}_{i}" for i in range(n)]
+            body += [(r, op, [a[i % len(a)] for a in args]) for i, r in enumerate(parts[reg])]
+        else:
+            raise SystemExit(f"the gradient uses {op}, which live.py cannot take apart")
+    raise SystemExit("no reverse-mode graph in the IR:\n" + text[:800])
 
 
 def simplify(body, outs):
@@ -226,6 +295,12 @@ def f32(v: float) -> str:
 def lower(name, members, params, sel, s2m, tmp):
     plist = params.split()
     body, outs = [], []
+    if name in CHOSEN:
+        (tmp / "p.sel").write_text(sel)
+        got = subprocess.run([s2m, "ir", str(tmp / "p.sel"), name], text=True, capture_output=True)
+        if got.returncode:
+            raise SystemExit(f"{name}: {got.stderr or got.stdout}")
+        return simplify(*read_vjp(got.stdout, plist, CHOSEN[name][1]))
     for law, sub, derivs in members:
         lp = sub.split()
         for d in derivs:

@@ -75,8 +75,13 @@ export function parse(text) {
       if (Math.min(T, K, iv) <= 0) no(`${at}: T, K and iv must be positive`);
       deck.quotes.push([T, K, iv, w]);
     } else if (head === '.calibrate') {
-      if (!['heston', 'sabr', 'svi'].includes(plain[0])) no(`${at}: calibrates heston, sabr or svi`);
+      if (!['heston', 'sabr', 'svi', 'localvol', 'slv'].includes(plain[0])) no(`${at}: calibrates heston, sabr, svi, localvol or slv`);
       deck.calibrate = {kind: plain[0], beta: number(kv.beta ?? '0.5', at)};
+      if (plain[0] === 'localvol' || plain[0] === 'slv') {
+        for (const key of Object.keys(kv)) if (key !== 'noise' && key !== 'nodes') no(`${at}: unknown option '${key}'`);
+        const noise = number(kv.noise ?? '1', at), nodes = Math.trunc(number(kv.nodes ?? '24', at)); Object.assign(deck.calibrate, {noise, nodes});
+        if (!(noise >= 0.01 && noise <= 1000 && nodes >= 8 && nodes <= 60)) no(`${at}: noise must be from 0.01 to 1000 (bps), nodes from 8 to 60`);
+      }
     } else if (head[0] === '.' && Object.hasOwn(DEFAULTS, head.slice(1))) {
       const o = deck[head.slice(1)];
       for (const [key, v] of Object.entries(kv)) {
@@ -126,6 +131,7 @@ function check(deck, pairs) {
   if (new Set(legs.map(g => g.name)).size < legs.length) no('two legs have the same name');
   if (deck.calibrate && !deck.quotes.length) no('.calibrate needs .quote cards');
   if (deck.calibrate && (RATES.has(kind) || kind === 'basket')) no(`.calibrate needs an equity model for S0, r and q, not ${kind}`);
+  if (deck.calibrate?.kind === 'slv' && kind !== 'heston') no(`.calibrate slv needs .model heston for the variance, not ${kind}`);
   if (!legs.length && !deck.calibrate) no('the deck has no legs');
   const allowed = RATES.has(kind) ? RATE : kind === 'basket' ? BASKET : EQUITY;
   for (const g of legs) {

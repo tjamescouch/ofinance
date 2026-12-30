@@ -367,3 +367,39 @@ kou_lewis(S, K, T, r, q, sigma, lam, p, eta1, eta2, u) =
 -- y = log(S/F) - (rho/xi) v has no noise in common with v, so its Fokker-Planck operator has no cross term.
 fp_y_mu(v, kappa, theta, xi, rho) = 0.0 - 0.5 * v - rho / xi * ou_mu(v, kappa, theta)
 fp_y_a(v, rho) = 0.5 * (1.0 - rho * rho) * v
+
+-- 11. Volatility meshes calibrated to an option sheet ---------------------------------------------------
+-- The problem, for the logs u of a volatility mesh over (t, log S):
+--     @[u] misfit of the quotes + roughness of u    st  the forward equation holds at every grid point and step.
+-- Its Lagrangian is a sum of the local shares below, each a law of a few numbers. A line lv_x = @[x] share is lowered by
+-- src/live.py to the share's value and its reverse-mode gradient in every argument; summed over the grid these are the
+-- equations of the adjoint z and the exact gradient of the discrete objective in u. The engines only solve and add up.
+
+-- Volatility between four mesh nodes: the log is linear in log S (share fx) and in t (share ft).
+lv_vol(ua, ub, uc, ud, fx, ft) = exp((1.0 - ft) * ((1.0 - fx) * ua + fx * ub) + ft * ((1.0 - fx) * uc + fx * ud))
+-- 0.5 s^2 k^2 f_kk on the nodes kl < k0 < kr, exact for f linear in k. It is Dupire's equation for the undiscounted call over the
+-- forward, k = K / F(T), and its transpose the Fokker-Planck equation of S / F: mass and forward are kept to rounding.
+lv_gen(fl, f0, fr, kl, k0, kr, s) = s * s * k0 * k0 * ((fr - f0) / (kr - k0) - (f0 - fl) / (k0 - kl)) / (kr - kl)
+-- One step from c to n, implicit with weight th: zero when the step is solved.
+lv_row(nl, n0, nr, cl, c0, cr, kl, k0, kr, s, dt, th) =
+  n0 - c0 - dt * (th * lv_gen(nl, n0, nr, kl, k0, kr, s) + (1.0 - th) * lv_gen(cl, c0, cr, kl, k0, kr, s))
+lv_step = @[x: [18]] x[0] * lv_row(x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9],
+  lv_vol(x[10], x[11], x[12], x[13], x[14], x[15]), x[16], x[17])
+-- A quote's error in volatility, to first order: the price error over the quote's own vega, both over the forward.
+lv_error(c, k, T, iv) = (c - bs(1.0, k, T, 0.0, 0.0, iv, 1.0)) / ('[iv] bs(1.0, k, T, 0.0, 0.0, iv, 1.0))
+lv_misfit = @[x: [5]] x[4] * lv_error(x[0], x[1], x[2], x[3]) * lv_error(x[0], x[1], x[2], x[3])
+-- Roughness of the logs over their start: the second derivative in log S, the change over time, and a weak pull back to the
+-- start where no quote reaches.
+lv_bend(ul, u0, ur, hl, hr) = 2.0 * ((ur - u0) / hr - (u0 - ul) / hl) / (hl + hr)
+lv_rough = @[x: [10]] x[6] * lv_bend(x[0], x[1], x[2], x[4], x[5]) * lv_bend(x[0], x[1], x[2], x[4], x[5])
+  + x[7] * (x[3] - x[1]) * (x[3] - x[1]) + x[8] * (x[2] - x[1]) * (x[2] - x[1]) + x[9] * x[1] * x[1]
+
+-- Stochastic-local volatility: dS/S = (r - q) dt + L(t, S) sqrt(v) dW with Heston's v. Its generator in three parts.
+slv_s(fl, f0, fr, kl, k0, kr, v, L) = v * lv_gen(fl, f0, fr, kl, k0, kr, L)
+slv_x(a, b, c, d, kl, k0, kr, vl, v, vr, L, xi, rho) = rho * xi * L * v * k0 * (a - b - c + d) / ((kr - kl) * (vr - vl))
+slv_v(fl, f0, fr, hl, hr, v, kappa, theta, xi) =
+  ou_mu(v, kappa, theta) * (hl * (fr - f0) / hr + hr * (f0 - fl) / hl) / (hl + hr) + var_a(v, xi) * lv_bend(fl, f0, fr, hl, hr)
+-- At the ends of the variance grid the drift points inwards, and is all there is.
+slv_end(f0, f1, h, v, kappa, theta) = ou_mu(v, kappa, theta) * (f1 - f0) / h
+slv_step = @[x: [23]] x[0] * slv_s(x[1], x[2], x[3], x[9], x[10], x[11], x[13], lv_vol(x[15], x[16], x[17], x[18], x[19], x[20]))
+  + x[4] * slv_x(x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], lv_vol(x[15], x[16], x[17], x[18], x[19], x[20]), x[21], x[22])

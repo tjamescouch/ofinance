@@ -92,9 +92,16 @@ def parse(text: str) -> dict:
                 raise Refused(f"{at}: T, K and iv must be positive")
             deck["quotes"].append((t, strike, iv, w[0] if w else 1.0))
         elif head == ".calibrate":
-            if not plain or plain[0] not in ("heston", "sabr", "svi"):
-                raise Refused(f"{at}: calibrates heston, sabr or svi")
+            if not plain or plain[0] not in ("heston", "sabr", "svi", *MESHES):
+                raise Refused(f"{at}: calibrates heston, sabr, svi, localvol or slv")
             deck["calibrate"] = {"kind": plain[0], "beta": number(kv.get("beta", "0.5"), at)}
+            if plain[0] in MESHES:
+                for key in kv:
+                    if key not in ("noise", "nodes"):
+                        raise Refused(f"{at}: unknown option '{key}'")
+                deck["calibrate"] |= {"noise": number(kv.get("noise", "1"), at), "nodes": int(number(kv.get("nodes", "24"), at))}
+                if not 0.01 <= deck["calibrate"]["noise"] <= 1000 or not 8 <= deck["calibrate"]["nodes"] <= 60:
+                    raise Refused(f"{at}: noise must be from 0.01 to 1000 (bps), nodes from 8 to 60")
         elif head in DEFAULTS:
             for key, v in kv.items():
                 if key not in DEFAULTS[head]:
@@ -185,6 +192,8 @@ def check(deck: dict, pairs: list) -> None:
         raise Refused(".calibrate needs .quote cards")
     if deck["calibrate"] and kind in RATES | {"basket"}:
         raise Refused(f".calibrate needs an equity model for S0, r and q, not {kind}")
+    if deck["calibrate"] and deck["calibrate"]["kind"] == "slv" and kind != "heston":
+        raise Refused(f".calibrate slv needs .model heston for the variance, not {kind}")
     if not legs and not deck["calibrate"]:
         raise Refused("the deck has no legs")
     allowed = RATE_LEGS if kind in RATES else BASKET_LEGS if kind == "basket" else EQUITY_LEGS
@@ -1913,6 +1922,8 @@ def calibrate(deck: dict) -> dict:
     c, m, quotes = deck["calibrate"], deck["model"], sorted(deck["quotes"])
     kind, S, r, q, beta = c["kind"], m["S0"], m["r"], m["q"], c["beta"]
     expiries = sorted({x[0] for x in quotes})
+    if kind in MESHES:
+        return audit(calibrate_mesh(deck), S, r, q)
     groups = {None: quotes} if kind == "heston" else {T: [x for x in quotes if x[0] == T] for T in expiries}
     params, rows = {}, []
     for T, group in groups.items():
@@ -1922,28 +1933,29 @@ def calibrate(deck: dict) -> dict:
         params[T] = fit(kind, group, S, r, q, beta)
         e, _ = residuals(kind, params[T], [(a, b, v, 1.0) for a, b, v, _ in group], S, r, q, beta)
         rows += [(a, b, v, v + float(d)) for (a, b, v, _), d in zip(group, e)]
-    err = np.array([x[3] - x[2] for x in rows])
-    out = {"kind": kind, "params": params, "rows": rows, "rms_bps": 1e4 * math.sqrt(float(np.mean(err**2))), "warnings": []}
     slices = {}
     for T in expiries:
         F = S * math.exp((r - q) * T)
         ks = [math.log(x[1] / F) for x in quotes if x[0] == T]
         pad = 0.25 * (max(ks) - min(ks)) + 0.02
         kk = np.linspace(min(ks) - pad, max(ks) + pad, 81)
-        if kind == "heston":
-            w, g = heston_slice(params[None], kk, S, T, r, q)
-        else:
-            w, g = smile(kind, params[T], kk, T, S, r, q, beta)
-        slices[T] = (kk, w, g)
+        slices[T] = (kk, *(heston_slice(params[None], kk, S, T, r, q) if kind == "heston" else smile(kind, params[T], kk, T, S, r, q, beta)))
+    return audit({"kind": kind, "params": params, "rows": rows, "slices": slices, "warnings": []}, S, r, q)
+
+
+def audit(out: dict, S: float, r: float, q: float) -> dict:
+    """Adds a fit's error, and warnings of static arbitrage in its slices."""
+    out["rms_bps"] = 1e4 * math.sqrt(float(np.mean([(x[3] - x[2]) ** 2 for x in out["rows"]])))
+    slices = out["slices"]
+    for T, (kk, _, g) in slices.items():
         if np.min(g) < 0:
-            out["warnings"].append(f"butterfly arbitrage at T={T:g}: the implied density is negative near K={F * math.exp(kk[int(np.argmin(g))]):.4g}")
-    for a, b in zip(expiries, expiries[1:]):
+            out["warnings"].append(f"butterfly arbitrage at T={T:g}: the implied density is negative near K={S * math.exp((r - q) * T + kk[int(np.argmin(g))]):.4g}")
+    for a, b in zip(slices, list(slices)[1:]):
         lo, hi = max(slices[a][0][0], slices[b][0][0]), min(slices[a][0][-1], slices[b][0][-1])
         kk = np.linspace(lo, hi, 61) if hi > lo else np.zeros(1)
         wa, wb = np.interp(kk, *slices[a][:2]), np.interp(kk, *slices[b][:2])
         if np.min(wb - wa) < -1e-10:
             out["warnings"].append(f"calendar arbitrage between T={a:g} and T={b:g}: total variance falls near k={kk[int(np.argmin(wb - wa))]:.3f}")
-    out["slices"] = slices
     return out
 
 
@@ -1966,6 +1978,490 @@ def local_vol(m: dict, K: float, T: float) -> float:
     eq = m["S0"] * math.exp(-m["q"] * T)
     v = float(k.dupire_c(K, m["r"], m["q"], eq - o[0], -m["q"] * eq - o[4], -iK, -iKK)[0])
     return math.sqrt(v)
+
+
+# --- calibration of volatility meshes ------------------------------------------------------------------------------------------------------
+# sigma(t_k, S_j), or SLV's leverage L(t_k, S_j), chosen so that a forward equation reprices the quotes. Prices are undiscounted and over
+# the forward, strikes are k = K/F(T). A forward sweep returns the price of every quote and a function that pulls derivatives by those
+# prices back to the logs of the mesh: the adjoint of the very same steps, so the gradient is the discrete objective's own.
+
+MESHES = ("localvol", "slv")
+LINE_GRID, PLANE_GRID = (400, 160), (240, 48, 90)    # nodes in k and steps; nodes in k and v, and steps
+LINE_FINE = 600, 240, 54    # the grid that a fit's own grid is judged by
+
+
+def spread_grid(h: float, wide: float, half: int) -> np.ndarray:
+    """k = e^y with y from -wide to wide: steps of h at the forward that widen like a sinh, and a node on the forward."""
+    s, i = 1e-9, np.arange(-half, half + 1)
+    if wide > h * half:
+        lo, hi = 1e-9, 50.0 / half
+        for _ in range(100):
+            s = (lo + hi) / 2
+            lo, hi = (s, hi) if math.sinh(s * half) / s < wide / h else (lo, s)
+    return np.exp(wide * np.sinh(s * i) / math.sinh(s * half))
+
+
+def clock(expiries: list, n: int) -> tuple[np.ndarray, np.ndarray, list]:
+    """Steps even in sqrt(t) that end on every expiry: their lengths, their implicit weights (four implicit half-steps, then
+    Crank-Nicolson), and the number of steps to each expiry."""
+    dt, ends, s0 = [], [], 0.0
+    for T in expiries:
+        s1 = math.sqrt(T)
+        m = max(math.ceil((s1 - s0) / math.sqrt(expiries[-1]) * n), 6 if ends else 20)
+        dt += list(np.diff((s0 + (s1 - s0) * np.arange(m + 1) / m) ** 2))
+        ends.append(len(dt) + 2)
+        s0 = s1
+    dt = np.array([dt[0] / 2, dt[0] / 2, dt[1] / 2, dt[1] / 2, *dt[2:]])
+    return dt, np.r_[np.ones(4), np.full(len(dt) - 4, 0.5)], ends
+
+
+def reading(k_: np.ndarray, x: float) -> tuple[int, np.ndarray]:
+    """The cubic through the four nodes around x: the first of them and their weights. Exact for what is linear in k."""
+    i = min(max(int(np.searchsorted(k_, x)) - 2, 0), len(k_) - 4)
+    n = k_[i:i + 4]
+    return i, np.array([np.prod([(x - n[b]) / (n[a] - n[b]) for b in range(4) if b != a]) for a in range(4)])
+
+
+class Sheet:
+    """The quotes over the forward, the mesh that fits them, and where grid points lie in the mesh."""
+
+    def __init__(self, m: dict, quotes: list, noise: float, most: int):
+        self.S0, self.b, self.noise = m["S0"], m["r"] - m["q"], 1e-4 * noise
+        self.T = sorted({x[0] for x in quotes})
+        self.q = np.array([(T, K / self.forward(T), iv, w) for T, K, iv, w in quotes])
+        T, kq, iv, w = self.q.T
+        self.at = [self.T.index(t) for t in T]
+        self.near = [float(min(self.q[T == t], key=lambda x: abs(math.log(x[1])))[2]) for t in self.T]
+        sds = [s * math.sqrt(t) for s, t in zip(self.near, self.T)]
+        self.fine, self.span = min(sds), max(sds) / min(sds)
+        self.wide = max(6 * float(np.max(iv * np.sqrt(T))), 1.3 * float(np.max(np.abs(np.log(kq)))) + 2 * max(sds))
+        self.t = np.array([0.0, *self.T])
+        self.x = mesh_line([math.log(x[1]) for x in quotes], math.log(self.S0), max(sds), most)
+        self.shape = (len(self.t), len(self.x))
+        self.level = np.log(np.interp(self.t, self.T, self.near))[:, None] * np.ones(self.shape)
+
+    def forward(self, t):
+        return self.S0 * np.exp(self.b * t)
+
+    def places(self, t: np.ndarray, k_: np.ndarray):
+        """For each time and each k, the mesh cell that S = F(t) k lies in and the shares across it. Past its edge a mesh is flat."""
+        x = np.log(self.forward(t))[:, None] + np.log(k_)[None, :]
+        j = np.clip(np.searchsorted(self.x, x, side="right") - 1, 0, len(self.x) - 2)
+        fx = np.clip((x - self.x[j]) / (self.x[j + 1] - self.x[j]), 0, 1)
+        i = np.clip(np.searchsorted(self.t, t, side="right") - 1, 0, len(self.t) - 2)[:, None] * np.ones_like(j)
+        ft = (t[:, None] - self.t[i]) / (self.t[i + 1] - self.t[i])
+        a = i * self.shape[1] + j
+        return np.stack([a, a + 1, a + self.shape[1], a + self.shape[1] + 1]), fx, ft
+
+    def misfit(self, c: np.ndarray) -> tuple[float, np.ndarray]:
+        """The quotes' part of the objective and its derivative by each price."""
+        o = k.lv_misfit(c, *self.q[:, [1, 0, 2]].T, self.q[:, 3] / self.noise**2)
+        return float(np.sum(o[0])), o[1]
+
+    def slope(self) -> np.ndarray:
+        """The errors' derivative by each price: one over the quote's vega over the forward."""
+        x = self.q[:, [1, 0, 2]].T
+        return k.lv_error(np.ones(len(self.q)), *x)[0] - k.lv_error(np.zeros(len(self.q)), *x)[0]
+
+    def rough(self, u: np.ndarray) -> tuple[float, np.ndarray]:
+        """The regularizer's part, for a mesh's logs u over their start, and its gradient. Lengths count in units of 0.25 in
+        log S and of one in sqrt(t); each time carries the same weight."""
+        nt, nx = self.shape
+        h, ds, unit = np.diff(self.x), np.diff(np.sqrt(self.t)), 0.25
+        cell = np.r_[h[0], h[1:] + h[:-1], h[-1]] / 2 / unit
+        wb = np.r_[0, cell[1:-1], 0] * unit**4
+        hl, hr = np.r_[h[0], h], np.r_[h, h[-1]]
+        left, right, late = np.r_[0, np.arange(nx - 1)], np.r_[np.arange(1, nx), nx - 1], np.r_[np.arange(1, nt), nt - 1]
+        wt = np.r_[10 / ds, 0][:, None] * cell
+        ws = np.r_[unit / h, 0] * 1e-2
+        o = k.lv_rough(u[:, left], u, u[:, right], u[late], hl, hr, wb, wt, ws, 1e-3 * cell)
+        g = o[2].copy()
+        np.add.at(g, (slice(None), left), o[1])
+        np.add.at(g, (slice(None), right), o[3])
+        np.add.at(g, late, o[4])
+        return float(np.sum(o[0])), g
+
+
+def mesh_line(x: list, x0: float, wide: float, most: int) -> np.ndarray:
+    """The mesh's nodes in log S: the strikes and the spot where they are far enough apart, points between them while there is
+    room, and one node past either end."""
+    lo, hi = min(*x, x0), max(*x, x0)
+    gap, out = max((hi - lo) / (most - 3), 1e-3), [x0]
+    for v in sorted(set(x), key=lambda v: abs(v - x0)):
+        if min(abs(v - o) for o in out) > 0.75 * gap:
+            out.append(v)
+    out = sorted(out)
+    while len(out) < most - 2:
+        d = np.diff(out)
+        i = int(np.argmax(d))
+        if len(out) >= 9 and d[i] < 0.08:
+            break
+        out.insert(i + 1, (out[i] + out[i + 1]) / 2)
+    pad = max(0.5 * wide, out[1] - out[0], out[-1] - out[-2])
+    return np.array([out[0] - pad, *out, out[-1] + pad])
+
+
+class Line:
+    """Dupire's forward equation on a grid of k, for a mesh of local volatility."""
+
+    def __init__(self, s: Sheet, nx: int = LINE_GRID[0], nt: int = LINE_GRID[1], per: float = 36):
+        self.s, self.k = s, spread_grid(s.fine / per, s.wide, nx // 2)
+        self.dt, self.th, self.ends = clock(s.T, nt)
+        t = np.cumsum(self.dt)
+        self.cells, self.fx, self.ft = s.places(t - self.dt / 2, self.k[1:-1])
+        self.read = [(self.ends[e], *reading(self.k, x[1])) for e, x in zip(s.at, s.q)]
+
+    def sweep(self, u: np.ndarray):
+        """The quotes' prices under the mesh of logs u, and the adjoint sweep: derivatives by those prices to derivatives by u."""
+        k_, dt, th = self.k, self.dt[:, None], self.th[:, None]
+        corner = u.ravel()[self.cells]
+        vol = k.lv_vol(*corner, self.fx, self.ft)[0]
+        n, c = len(self.dt), np.maximum(1 - k_, 0)
+        a = [np.broadcast_to(v, vol.shape) for v in k.lv_row(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, k_[:-2], k_[1:-1], k_[2:], vol, dt, th)]
+        C = np.empty((n + 1, len(k_)))
+        C[0] = c
+        edge = lambda v, e: np.r_[e, v, e]
+        for i in range(n):
+            rhs = C[i].copy()
+            rhs[1:-1] = -(a[3][i] * C[i][:-2] + a[4][i] * C[i][1:-1] + a[5][i] * C[i][2:])
+            C[i + 1] = tri_solve(edge(a[0][i], 0), edge(a[1][i], 1), edge(a[2][i], 0), rhs)
+
+        self.calls = [C[e] for e in self.ends]
+
+        def pull(bar: np.ndarray) -> np.ndarray:
+            Z, load = np.zeros((n + 1, len(k_))), np.zeros((n + 1, len(k_)))
+            for (e, i, w), b in zip(self.read, bar):
+                load[e, i:i + 4] -= w * b
+            for i in range(n - 1, -1, -1):
+                rhs = load[i + 1]
+                if i < n - 1:
+                    z = Z[i + 2][1:-1]
+                    rhs[:-2] -= a[3][i + 1] * z
+                    rhs[1:-1] -= a[4][i + 1] * z
+                    rhs[2:] -= a[5][i + 1] * z
+                    rhs[0] += Z[i + 2][0]
+                    rhs[-1] += Z[i + 2][-1]
+                Z[i + 1] = tri_solve(np.r_[0, 0, a[2][i]], edge(a[1][i], 1), np.r_[a[0][i], 0, 0], rhs)
+            new, old = C[1:], C[:-1]
+            g = k.lv_step(Z[1:, 1:-1], new[:, :-2], new[:, 1:-1], new[:, 2:], old[:, :-2], old[:, 1:-1], old[:, 2:],
+                          k_[:-2], k_[1:-1], k_[2:], *corner, self.fx, self.ft, dt, th)[1:]
+            return np.bincount(self.cells.ravel(), np.stack(g).ravel(), minlength=u.size).reshape(u.shape)
+        return np.array([w @ C[e, i:i + 4] for e, i, w in self.read]), pull
+
+
+def fit_mesh(s: Sheet, model, start: np.ndarray, rounds: int = 25) -> tuple[np.ndarray, np.ndarray, int, float]:
+    """The logs that minimize the misfit plus the roughness over the start, by damped Gauss-Newton: the logs, the quotes' prices, the
+    number of steps, and the share of the objective that a full step from there still promises to remove. The gradient is exact at each step. A row of the Jacobian is an adjoint sweep for one quote, so the Jacobian
+    is only renewed after a step that did not cut the objective to a fifth. The damping follows how much of the gain that the
+    quadratic model promised came true; the search ends once both the gain and the promise are small."""
+    n, w = start.size, 2 * s.q[:, 3] / s.noise**2 * s.slope() ** 2
+    R = np.array([s.rough(e.reshape(start.shape))[1].ravel() for e in np.eye(n)])
+
+    def value(u):
+        try:
+            c, pull = model.sweep(u)
+        except FloatingPointError:
+            return (math.inf,)
+        (a, bar), (b, g) = s.misfit(c), s.rough(u - start)
+        return a + b, bar, g, c, pull
+    u, now, damp, J, steps = start, value(start), 1e-3, None, 0
+    while steps < rounds:
+        F, bar, g, c, pull = now
+        fresh = J is None
+        if fresh:
+            J = np.array([pull(e).ravel() for e in np.eye(len(w))])
+        g = (g + pull(bar)).ravel()
+        H = R + J.T @ (w[:, None] * J)
+        while damp < 1e8:
+            d = -np.linalg.solve(H + damp * np.diag(np.diag(R)), g).reshape(u.shape)
+            d *= min(1, 0.7 / float(np.max(np.abs(d))))
+            new = value(u + d)
+            if new[0] < F:
+                break
+            damp *= 8
+        else:
+            if fresh:
+                break
+            J, damp = None, 1e-3
+            continue
+        gain, hope = F - new[0], -float(g @ d.ravel() + d.ravel() @ H @ d.ravel() / 2)
+        u, now, steps = u + d, new, steps + 1
+        damp *= 0.2 if gain > 0.75 * hope else 1 if gain > 0.25 * hope else 5
+        if max(gain, hope) < 3e-3 * F + 1e-3 * len(w):
+            break
+        if new[0] > 0.2 * F:
+            J = None
+    F, bar, g, c, pull = now
+    if J is None:
+        J = np.array([pull(e).ravel() for e in np.eye(len(w))])
+    g = (g + pull(bar)).ravel()
+    left = float(g @ np.linalg.solve(R + J.T @ (w[:, None] * J), g)) / 2
+    return u, c, steps, left / (F + 1e-3 * len(w))
+
+
+def variance_line(v0: float, theta: float, kappa: float, xi: float, T: float, n: int, sds: float = 8) -> np.ndarray:
+    """n + 1 nodes of v from 0 to `sds` standard deviations above, closer together near 0, with v0 on one of them."""
+    var = max(v0 * xi**2 / kappa * (math.exp(-kappa * t) - math.exp(-2 * kappa * t)) + theta * xi**2 / (2 * kappa) * (1 - math.exp(-kappa * t)) ** 2
+              for t in np.linspace(T / 20, T, 20))
+    top = max(v0, theta) + sds * math.sqrt(var)
+    at = lambda s, i: top * math.sinh(s * i / n) / math.sinh(s)
+    i = min(max(next(i for i in range(n) if at(4.0, i) >= v0), 3), n - 1)
+    lo, hi = 1e-6, 20.0
+    for _ in range(80):
+        s = (lo + hi) / 2
+        lo, hi = (s, hi) if at(s, i) > v0 else (lo, s)
+    return np.array([at(s, j) for j in range(n + 1)])
+
+
+class Plane:
+    """The Fokker-Planck equation of S / F and Heston's v under a mesh of leverage, by Craig and Sneyd's splitting. The state is the
+    probability at each node; its operators are the transposes of the generator's, so the total and the forward are kept."""
+
+    def __init__(self, s: Sheet, h: dict, nx: int = PLANE_GRID[0], nv: int = PLANE_GRID[1], nt: int = PLANE_GRID[2], per: float = 24,
+                 sds: float = 8):
+        self.s, self.h = s, h
+        per = min(per, max(per / 2.4, math.sqrt(200 * nt) / s.span))    # the split steps are only stable while the longest one spreads
+        nt = max(nt, math.ceil((s.span * per) ** 2 / 200))    # over a bounded number of cells, set by the nearest expiry
+        self.nt, self.per = nt, per
+        self.k = k_ = spread_grid(s.fine / per, s.wide, nx // 2)
+        self.v = v = variance_line(h["v0"], h["theta"], h["kappa"], h["xi"], s.T[-1], nv, sds)
+        self.dt, self.th, self.ends = clock(s.T, nt)
+        self.cells, self.fx, self.ft = s.places(np.cumsum(self.dt) - self.dt / 2, k_[1:-1])
+        self.pay = []
+        for x in s.q:
+            i, w = reading(k_, x[1])
+            self.pay.append(w @ np.maximum(k_ - k_[i:i + 4, None], 0))
+        self.pay = np.array(self.pay)
+        self.kk = (k_[:-2, None], k_[1:-1, None], k_[2:, None])
+        self.vv = (v[:-2], v[1:-1], v[2:])
+        a = np.zeros((3, len(v)))
+        a[:, 1:-1] = np.stack(k.slv_v(0.0, 0.0, 0.0, v[1:-1] - v[:-2], v[2:] - v[1:-1], v[1:-1], h["kappa"], h["theta"], h["xi"]))
+        a[1:, 0] = k.slv_end(0.0, 0.0, v[1] - v[0], v[0], h["kappa"], h["theta"])
+        d0, d1 = k.slv_end(0.0, 0.0, v[-2] - v[-1], v[-1], h["kappa"], h["theta"])
+        a[1, -1], a[0, -1] = d0, d1
+        self.a2 = a[:, None, :] * np.r_[0, np.ones(len(k_) - 2), 0][:, None]
+
+    # A tridiagonal operator a = (left, middle, right) along the last axis: on a function, its transpose on a density, and
+    # (1 - g a) f = y or its transpose solved, all lines in one system.
+    @staticmethod
+    def on(a, f):
+        out = a[1] * f
+        out[:, 1:] += a[0][:, 1:] * f[:, :-1]
+        out[:, :-1] += a[2][:, :-1] * f[:, 1:]
+        return out
+
+    @staticmethod
+    def back(a, p):
+        out = a[1] * p
+        out[:, :-1] += (a[0] * p)[:, 1:]
+        out[:, 1:] += (a[2] * p)[:, :-1]
+        return out
+
+    @staticmethod
+    def solve(a, g, y, flip):
+        lo, up = -g * a[0].ravel(), -g * a[2].ravel()
+        if flip:
+            lo, up = np.r_[0, up[:-1]], np.r_[lo[1:], 0]
+        return tri_solve(lo, 1 - g * a[1].ravel(), up, y.ravel()).reshape(y.shape)
+
+    def parts(self, L):
+        """The generator's part along k, with lines along the last axis, and its cross term's coefficient, for L at the inner nodes."""
+        a1 = np.zeros((3, len(self.v), len(self.k)))
+        L = L[:, None]
+        a1[:, :, 1:-1] = np.stack(k.slv_s(0.0, 0.0, 0.0, *self.kk, self.v, L)).transpose(0, 2, 1)
+        return a1, k.slv_x(0.0, 0.0, 0.0, 0.0, *self.kk, *self.vv, L, self.h["xi"], self.h["rho"])[0]
+
+    @staticmethod
+    def cross(x, f):
+        out = np.zeros_like(f)
+        out[1:-1, 1:-1] = x * (f[2:, 2:] - f[2:, :-2] - f[:-2, 2:] + f[:-2, :-2])
+        return out
+
+    @staticmethod
+    def back_cross(x, p):
+        q, out = x * p[1:-1, 1:-1], np.zeros_like(p)
+        out[2:, 2:] += q
+        out[2:, :-2] -= q
+        out[:-2, 2:] -= q
+        out[:-2, :-2] += q
+        return out
+
+    def step(self, p, L, dt, th):
+        a1, x = self.parts(L)
+        g = th * dt
+        q1, q2 = self.back(a1, p.T).T, self.back(self.a2, p)
+        y0 = p + dt * (self.back_cross(x, p) + q1 + q2)
+        y1 = self.solve(a1, g, (y0 - g * q1).T, True).T
+        r = self.solve(self.a2, g, y1 - g * q2, True) - p
+        w1 = self.solve(a1, g, (y0 + dt / 2 * self.back_cross(x, r) - g * q1).T, True).T
+        new = self.solve(self.a2, g, w1 - g * q2, True)
+        if not np.sum(np.abs(new)) < 2:    # a total of one, with little below zero: more is an instability
+            raise FloatingPointError
+        return new, (p, y1, r, w1)
+
+    def start(self):
+        p = np.zeros((len(self.k), len(self.v)))
+        p[len(self.k) // 2, int(np.argmin(np.abs(self.v - self.h["v0"])))] = 1
+        return p
+
+    def project(self, u: np.ndarray) -> np.ndarray:
+        """The start: Gyongy's leverage for the local volatility exp(u), sigma / sqrt(E[v | S]), read off one sweep that uses it as it
+        goes, and laid on the mesh by least squares in its log, weighted by the density. Where there is no density to condition on,
+        the mean is that of the nearest node that has some."""
+        s, p = self.s, self.start()
+        lv = k.lv_vol(*u.ravel()[self.cells], self.fx, self.ft)[0]
+        n, eye = u.size, np.eye(u.size)
+        A = np.array([s.rough(e.reshape(u.shape))[1].ravel() for e in eye]) * 1e-6
+        rhs = np.zeros(n)
+        lk, floor = np.log(self.k), 0.02 * min(self.h["v0"], self.h["theta"])
+        for i, (dt, th) in enumerate(zip(self.dt, self.th)):
+            m = p.sum(1)
+            good = np.flatnonzero(m > 1e-5 * m.max())
+            good = good[(good > 0) & (good < len(m) - 1)]
+            mean = np.interp(lk, lk[good], np.maximum((p[good] @ self.v) / m[good], floor))[1:-1]
+            L = lv[i] / np.sqrt(mean)
+            fx, ft = self.fx[i], self.ft[i]
+            share = np.stack([(1 - ft) * (1 - fx), (1 - ft) * fx, ft * (1 - fx), ft * fx])
+            row = np.zeros((len(fx), n))
+            for c, w in zip(self.cells[:, i], share):
+                row[np.arange(len(fx)), c] += w
+            w = dt * np.maximum(m[1:-1], 0)
+            A += row.T @ (w[:, None] * row)
+            rhs += row.T @ (w * np.log(L))
+            p, _ = self.step(p, L, dt, th)
+        return np.linalg.solve(A, rhs).reshape(u.shape)
+
+    def sweep(self, u: np.ndarray, hold: bool = True):
+        """As for Line. Without `hold` the states are not kept, and there is no adjoint sweep."""
+        corner = u.ravel()[self.cells]
+        lev = k.lv_vol(*corner, self.fx, self.ft)[0]
+        p, held, marg = self.start(), [], {}
+        for i, (dt, th) in enumerate(zip(self.dt, self.th)):
+            p, kept = self.step(p, lev[i], dt, th)
+            if hold:
+                held.append(kept)
+            if i + 1 in self.ends:
+                marg[i + 1] = p.sum(1)
+        at = [self.ends[e] for e in self.s.at]
+        self.calls = [np.maximum(self.k - self.k[:, None], 0) @ marg[e] for e in self.ends]
+
+        def pull(bar: np.ndarray) -> np.ndarray:
+            lam, out = np.zeros_like(p), np.zeros(u.size)
+            nil, inner = np.zeros_like(p), np.r_[0, np.ones(len(self.v) - 2), 0]    # no cross term at the ends of the v grid
+            wide = np.r_[self.v[0] - 1, self.v, self.v[-1] + 1]
+            for i in range(max((e for e, b in zip(at, bar) if b), default=0) - 1, -1, -1):
+                for e, pay, b in zip(at, self.pay, bar):
+                    if e == i + 1:
+                        lam = lam + b * pay[:, None]
+                dt, th = self.dt[i], self.th[i]
+                g = th * dt
+                a1, x = self.parts(lev[i])
+                w = self.solve(self.a2, g, lam, False)
+                c = self.solve(a1, g, w.T, False).T
+                r_ = dt / 2 * self.cross(x, c)
+                a = self.solve(self.a2, g, r_, False)
+                b = self.solve(a1, g, a.T, False).T
+                s = c + b
+                lam = s - r_ + dt * self.cross(x, s) + (dt - g) * self.on(a1, s.T).T + self.on(self.a2, dt * s - g * (w + a))
+                old, y1, r, w1 = held[i]
+                for z, f, y, d in ((old, (dt - g) * s, old, dt * s), (y1, g * b, r, dt / 2 * c), (w1, g * c, nil, nil)):
+                    y, d = y * inner, np.pad(d, ((0, 0), (1, 1)))
+                    o = k.slv_step(z[1:-1], f[:-2], f[1:-1], f[2:], y[1:-1], d[2:, 2:], d[2:, :-2], d[:-2, 2:], d[:-2, :-2], *self.kk, wide[:-2],
+                                   self.v, wide[2:], *(q[:, None] for q in corner[:, i]), self.fx[i][:, None], self.ft[i][:, None],
+                                   self.h["xi"], self.h["rho"])[1:]
+                    out += np.bincount(self.cells[:, i].ravel(), np.stack([np.sum(q, 1) for q in o]).ravel(), minlength=u.size)
+            return out.reshape(u.shape)
+        return np.array([pay @ marg[e] for e, pay in zip(at, self.pay)]), pull
+
+
+def sheet_faults(quotes: list, m: dict) -> list:
+    """Static arbitrage in the quotes themselves, which no volatility surface can fit: a butterfly of neighbouring strikes, or a
+    total variance that falls between expiries at one strike over the forward."""
+    out, S, b = [], m["S0"], m["r"] - m["q"]
+    lines = {}
+    for T, K, iv, _ in quotes:
+        x = K / (S * math.exp(b * T))
+        lines.setdefault(T, []).append((x, K, float(k.bs_pv(1.0, x, T, 0.0, 0.0, iv, 1.0)[0]), iv * iv * T))
+    for T, line in lines.items():
+        x, c = [0.0, *(y[0] for y in line)], [1.0, *(y[2] for y in line)]    # a strike of zero is the forward itself, one without end is worth nothing
+        slope = [*((c[i + 1] - c[i]) / (x[i + 1] - x[i]) for i in range(len(line))), 0.0]
+        i = int(np.argmin(np.diff(slope)))
+        if slope[i + 1] < slope[i]:
+            out.append(f"the quotes hold butterfly arbitrage at T={T:g}, strikes " + ", ".join(f"{y[1]:g}" for y in line[max(i - 1, 0):i + 2]))
+    for (Ta, a), (Tb, b_) in zip(lines.items(), list(lines.items())[1:]):
+        xa, xb = np.log([x[0] for x in a]), np.log([x[0] for x in b_])
+        kk = [x for x in sorted([*xa, *xb]) if max(xa[0], xb[0]) <= x <= min(xa[-1], xb[-1])]
+        d = [float(np.interp(x, xb, [y[3] for y in b_]) - np.interp(x, xa, [y[3] for y in a])) for x in kk]
+        if d and min(d) < 0:
+            out.append(f"the quotes hold calendar arbitrage between T={Ta:g} and T={Tb:g}: total variance falls near k={kk[int(np.argmin(d))]:.3f}")
+    return out
+
+
+def calibrate_mesh(deck: dict) -> dict:
+    """.calibrate localvol or slv: the mesh, the quotes it was fitted to, and what a smile's audit needs."""
+    c, m, quotes = deck["calibrate"], deck["model"], sorted(deck["quotes"])
+    kind, at = c["kind"], f".calibrate {c['kind']}"
+    expiries = sorted({x[0] for x in quotes})
+    if len(expiries) < 2:
+        raise Refused(f"{at}: the surface has {len(expiries)} expiry and needs 2")
+    for T in expiries:
+        n = sum(x[0] == T for x in quotes)
+        if n < 3:
+            raise Refused(f"{at}: expiry {T:g} has {n} quotes and needs 3")
+    for a, b in zip(quotes, quotes[1:]):
+        if a[:2] == b[:2]:
+            raise Refused(f"{at}: two quotes for T={a[0]:g} K={a[1]:g}")
+    for T, K, iv, w in quotes:
+        if w <= 0:
+            raise Refused(f"{at}: the weight of the quote T={T:g} K={K:g} must be positive")
+        if not 0.01 <= iv <= 3:
+            raise Refused(f"{at}: the quote T={T:g} K={K:g} has volatility {iv:g}, outside 0.01 to 3")
+        if abs(math.log(K / m["S0"]) - (m["r"] - m["q"]) * T) > 5 * iv * math.sqrt(T):
+            raise Refused(f"{at}: the quote T={T:g} K={K:g} is over 5 standard deviations from the forward, where its price says nothing about volatility")
+    s = Sheet(m, quotes, c["noise"], c["nodes"])
+    line = Line(s)
+    u, price, steps, left = fit_mesh(s, line, s.level)
+    warnings, inner = sheet_faults(quotes, m), np.exp(u[:, 1:-1])
+    if np.max(np.abs(u - s.level)[:, 1:-1]) > math.log(5):
+        warnings.append(f"the quotes ask for local volatility from {np.min(inner):.3g} to {np.max(inner):.3g}: they are close to arbitrage, or past it")
+    out = {"kind": kind, "params": {}, "mesh": {"t": s.t, "S": np.exp(s.x), "vol": np.exp(u)}}
+    grid = line
+    if kind == "slv":
+        grid = Plane(s, m)
+        try:
+            start = grid.project(u)
+            grid.sweep(start)
+        except FloatingPointError:
+            raise Refused(f"{at}: no stable leverage: the local volatility of these quotes runs from {np.min(inner):.3g} to {np.max(inner):.3g}") from None
+        u, price, more, left = fit_mesh(s, grid, start)
+        steps += more
+        out["mesh"]["leverage"] = np.exp(u)
+    if left > 0.05:
+        warnings.append(f"the fit stopped after {steps} steps short of its best: about {100 * min(left, 1):.0f}% of its objective could still go")
+    try:
+        true = (Plane(s, m, 360, 96, math.ceil(2.25 * grid.nt), 1.5 * grid.per, 14).sweep(u, False) if kind == "slv" else Line(s, *LINE_FINE).sweep(u))[0]
+        off = 3e4 * float(np.sqrt(np.mean(((true - price) * s.slope()) ** 2)))    # a finer, wider grid moves by a third of the error or more
+    except FloatingPointError:
+        off = math.inf
+    if off > 2:
+        warnings.append(f"the grid itself may be {off:.2g} bps rms off under this mesh, whatever the error at the quotes says")
+    rows = []
+    for (T, K, iv, _), x, p in zip(quotes, s.q[:, 1], price):
+        rows.append((T, K, iv, otm_vol(p, x, T)))
+    slices = {}
+    for T, call in zip(expiries, grid.calls):
+        ks = [math.log(x[1]) for x in s.q if x[0] == T]
+        pad = 0.25 * (max(ks) - min(ks)) + 0.02
+        kk = np.linspace(min(ks) - pad, max(ks) + pad, 81)
+        w = np.array([otm_vol(float(b @ call[i:i + 4]), x, T) ** 2 * T for x in np.exp(kk) for i, b in [reading(grid.k, x)]])
+        bend = np.r_[0, np.diff(np.diff(call) / np.diff(grid.k)) / (grid.k[2:] - grid.k[:-2]) * 2, 0]
+        slices[T] = (kk, w, np.interp(np.exp(kk), grid.k, bend) * np.exp(kk) / k.smile_density(kk, w, 1.0)[0])
+    return {**out, "rows": rows, "steps": steps, "left": left, "grid_bps": off, "slices": slices, "warnings": warnings}
+
+
+def otm_vol(call: float, x: float, T: float) -> float:
+    """Implied volatility of an undiscounted call over the forward, from its out-of-the-money side."""
+    return implied_vol(max(float(call) - max(1 - x, 0), 1e-15), 1.0, x, T, 0.0, 0.0, 1.0 if x >= 1 else -1.0)
 
 
 def reweight(values: list, targets: list, bins: int = 64, rounds: int = 200) -> np.ndarray:
@@ -2028,7 +2524,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"martingale error {drift:.2g} +-{1.96 * se:.2g}")
         if deck["calibrate"]:
             c = calibrate(deck)
-            print(f"{deck['calibrate']['kind']} fit: {c['rms_bps']:.3g} bps rms")
+            print(f"{deck['calibrate']['kind']} fit: {c['rms_bps']:.3g} bps rms" + (f", on a grid good to about {c['grid_bps']:.2g} bps; legs are priced under .model {deck['model']['kind']}" if "mesh" in c else ""))
             for w in c["warnings"]:
                 print(f"! {w}")
     except Refused as e:

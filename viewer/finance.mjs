@@ -4,6 +4,7 @@ import * as k from './stochastic.sel.mjs';
 import {ninv, ncdf, lgamma} from './special.mjs';
 import {SOBOL} from './tables.mjs';
 import {Refused, RATES, VANILLA, DEFAULTS} from './deck.mjs';
+import {MESHES, calibrateMesh} from './mesh.mjs';
 
 const {exp, log, sqrt, abs, max, min, PI} = Math;
 const zeros = n => new Float64Array(n);
@@ -1261,8 +1262,10 @@ export function smile(kind, p, x, T, S, r, q, beta) {    // [w, g] at log-moneyn
   return [w, -o[13] * exp(r * T) * K / k.smile_density(x, w, 1)[0]];
 }
 
-export function calibrate(deck) {
+// Yields its progress where a fit is long, and returns the fit.
+export function* calibrating(deck) {
   const {calibrate: {kind, beta}, model: {S0: S, r, q}} = deck, quotes = [...deck.quotes].sort((a, b) => a[0] - b[0] || a[1] - b[1]), expiries = [...new Set(quotes.map(x => x[0]))];
+  if (MESHES.has(kind)) return audit(yield* calibrateMesh(deck, quotes), S, r, q);
   const groups = kind === 'heston' ? [[null, quotes]] : expiries.map(T => [T, quotes.filter(x => x[0] === T)]), out = {kind, beta, params: [], rows: [], warnings: [], slices: []};
   for (const [T, group] of groups) {
     const need = BOUNDS[kind].length;
@@ -1270,13 +1273,17 @@ export function calibrate(deck) {
     const p = fit(kind, group, S, r, q, beta); out.params.push([T, p]);
     for (const x of group) out.rows.push([x[0], x[1], x[2], modelIv(kind, p, x, S, r, q, beta)[0]]);
   }
-  out.rms_bps = 1e4 * sqrt(out.rows.reduce((s, x) => s + (x[3] - x[2]) ** 2, 0) / out.rows.length);
   for (const T of expiries) {
     const F = S * exp((r - q) * T), ks = quotes.filter(x => x[0] === T).map(x => log(x[1] / F)), a = min(...ks), b = max(...ks), pad = 0.25 * (b - a) + 0.02, p = (out.params.find(e => e[0] === T) ?? out.params[0])[1];
-    const kk = Array.from({length: 81}, (_, i) => a - pad + (b - a + 2 * pad) * i / 80), wg = kk.map(x => smile(kind, p, x, T, S, r, q, beta)), s = {T, k: kk, w: wg.map(e => e[0]), g: wg.map(e => e[1])}, i = s.g.indexOf(min(...s.g));
-    out.slices.push(s);
-    if (s.g[i] < 0) out.warnings.push(`butterfly arbitrage at T=${T}: the implied density is negative near K=${+(F * exp(kk[i])).toPrecision(4)}`);
+    const kk = Array.from({length: 81}, (_, i) => a - pad + (b - a + 2 * pad) * i / 80), wg = kk.map(x => smile(kind, p, x, T, S, r, q, beta)); out.slices.push({T, k: kk, w: wg.map(e => e[0]), g: wg.map(e => e[1])});
   }
+  return audit(out, S, r, q);
+}
+export function calibrate(deck) { const it = calibrating(deck); for (;;) { const {done, value} = it.next(); if (done) return value; } }
+
+function audit(out, S, r, q) {    // a fit's error, and warnings of static arbitrage in its slices
+  out.rms_bps = 1e4 * sqrt(out.rows.reduce((s, x) => s + (x[3] - x[2]) ** 2, 0) / out.rows.length);
+  for (const {T, k: kk, g} of out.slices) { const i = g.indexOf(min(...g)); if (g[i] < 0) out.warnings.push(`butterfly arbitrage at T=${T}: the implied density is negative near K=${+(S * exp((r - q) * T + kk[i])).toPrecision(4)}`); }
   const lin = (s, x) => { const h = s.k[1] - s.k[0], i = min(79, max(0, Math.trunc((x - s.k[0]) / h))), f = (x - s.k[i]) / h; return s.w[i] * (1 - f) + s.w[i + 1] * f; };
   for (let e = 1; e < out.slices.length; e++) {
     const a = out.slices[e - 1], b = out.slices[e], lo = max(a.k[0], b.k[0]), hi = min(a.k[80], b.k[80]);

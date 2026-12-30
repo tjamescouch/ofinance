@@ -22,6 +22,11 @@ POINT = {"S": 104.0, "S0": 100.0, "S1": 97.0, "S2": 92.0, "St": 108.0, "Sref": 9
 LOCAL = {"svi": {"a": 0.02, "b": 0.1, "rho": -0.4}, "bond_option": {"K": 0.9, "sigma": 0.012, "kappa": 0.4}, "vasicek_zcb": {"sigma": 0.012, "theta": 0.045}, "cir_zcb": {"sigma": 0.08, "theta": 0.045},
          "sabr_w": {"beta": 0.6}, "sabr_step": {"a": 0.2}, "sabr_tv": {"a": 0.2}, "geo_asian": {}, "look_fixed": {"K": 107.0}, "ou_step": {"sigma": 0.012}, "hw_shift": {"sigma": 0.012}}
 LOCAL |= dict.fromkeys(("cev_zero", "cev_zero_d", "cev_zero_tan"), {"lo": -9.2, "l": -5.8, "h": 0.13, "beta0": 0.58, "a0": -0.2, "a1": 1e-3, "a2": 4e-4, "a3": 2e-4, "b0": -0.13, "b1": -2e-3, "b2": 3e-4, "b3": 1e-4, "da": 0.3, "db": -0.2})
+# The kernels of volatility meshes, which work on neighbouring grid points.
+GRID = {"ua": -1.5, "ub": -1.6, "uc": -1.4, "ud": -1.7, "fx": 0.3, "ft": 0.6, "nl": 0.13, "n0": 0.09, "nr": 0.06, "cl": 0.12, "c0": 0.085, "cr": 0.055, "kl": 0.96, "k0": 1.0, "kr": 1.05, "s": 0.22, "th": 0.5,
+        "c": 0.08, "k": 1.03, "iv": 0.21, "ul": 0.1, "u0": 0.13, "ur": 0.05, "un": 0.2, "hl": 0.04, "hr": 0.05, "wb": 0.7, "wt": 2.0, "ws": 0.4, "wm": 0.1, "fl": 0.4, "f0": 0.7, "fr": 0.5, "f1": 0.6, "h": 0.02,
+        "L": 1.2, "a": 0.4, "b": 0.7, "d": 0.3, "vl": 0.04, "v": 0.05, "vr": 0.065, "z": 0.7, "y": -0.3}
+LOCAL |= dict.fromkeys(("lv_vol", "lv_row", "lv_step", "lv_error", "lv_misfit", "lv_rough", "slv_s", "slv_v", "slv_x", "slv_end", "slv_step"), GRID)
 
 
 def rows():
@@ -49,6 +54,12 @@ def test_symbolic_derivatives_match_central_differences(name, params, out, base,
         d = (4 / 5 * (f(x + h) - f(x - h)) - 1 / 5 * (f(x + 2 * h) - f(x - 2 * h)) + 4 / 105 * (f(x + 3 * h) - f(x - 3 * h)) - 1 / 280 * (f(x + 4 * h) - f(x - 4 * h))) / h
         best = min(best, abs(d - exact))
     assert best < 1e-8 * max(1.0, abs(exact)), (exact, best)
+
+
+@pytest.mark.parametrize("name, i", [(n, i) for n, (_, grads) in live.CHOSEN.items() for i in range(len(grads))])
+def test_reverse_mode_gradients_match_central_differences(name, i):
+    params, grads = live.CHOSEN[name]
+    test_symbolic_derivatives_match_central_differences(name, params.split(), 1 + i, 0, grads[i])
 
 
 def test_the_browser_kernels_are_the_same_functions():
