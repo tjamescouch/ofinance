@@ -84,6 +84,10 @@ def test_several_assets_show_their_bounds_and_cross_greeks(page):
     first, worst = page["several"]
     assert " to " in first["table"] and first["rows"] == 4 and first["name"].startswith("NOTE") and worst["name"].startswith("WORST")
     assert first["heads"] == ["Asset", "Delta", "Vega"] + [f"{n} {a}" for n in ("Γ", "∂ρ") for a in ("OIL", "BANK", "CHIP", "FOOD")]
+    number = lambda t: float(t.replace("−", "-").replace("±", ""))
+    assert first["own"] == "OIL"    # whose Delta the leg table shows
+    assert all(beside == title and abs(number(v)) <= 1.01 * number(title) for v, title, beside in first["noise"] + worst["noise"])
+    assert worst["clear"] and all(abs(number(v)) >= 0.99 * number(title) for v, title in first["clear"] + worst["clear"])
     assert "several assets: WebGPU" in first["ledger"] or ("several assets: float64 CPU" in first["ledger"] and "priced in float64 on the CPU" in first["notices"])
 
 

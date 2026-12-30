@@ -110,7 +110,7 @@ function render() {
 function table() {
   if (!R.deck || !R.price) { $('table').innerHTML = ''; $('ledger').innerHTML = ''; return; }
   const ci = r => r?.refused ? `<small title="${esc(r.refused)}">refused</small>` : r ? `${fmt(r.PV, 6)} <small>±${fmt(1.96 * r.se, 2)}</small>${r.upper === undefined ? '' : `<br><small title="The lower bound, and the upper bound by duality, on the value of the right to exercise early">${fmt(r.lower, 6)} to ${fmt(r.upper, 6)}</small>`}` : R.pending ? '<small>…</small>' : '—';
-  const row = g => { const p = R.price.legs[g.name] ?? {}, b = p.best ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${p.stale && !p.closed ? fmt(b.PV, 6) : fmt(p.closed?.PV, 6)}</td><td>${fmt(p.pde?.PV, 6)}</td><td class="${p.stale ? 'stale' : ''}">${ci(p.mc)}</td><td>${p.tele?.IV ? (100 * p.tele.IV).toFixed(2) : '—'}</td>${GREEKS.map(n => `<td>${fmt(b[n] ?? (n === 'Delta' && b.Delta1 !== undefined ? b.Delta1 : NaN))}</td>`).join('')}</tr>`; };
+  const row = g => { const p = R.price.legs[g.name] ?? {}, b = p.best ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${p.stale && !p.closed ? fmt(b.PV, 6) : fmt(p.closed?.PV, 6)}</td><td>${fmt(p.pde?.PV, 6)}</td><td class="${p.stale ? 'stale' : ''}">${ci(p.mc)}</td><td>${p.tele?.IV ? (100 * p.tele.IV).toFixed(2) : '—'}</td>${GREEKS.map(n => n === 'Delta' && b[n] === undefined && b.Delta1 !== undefined ? `<td title="The Delta in ${esc(R.deck.assets[0].name)} alone">${fmt(b.Delta1)} <small>${esc(R.deck.assets[0].name)}</small></td>` : `<td>${fmt(b[n] ?? NaN)}</td>`).join('')}</tr>`; };
   if (view === 'calibration' && R.calibration?.data) {
     const c = R.calibration.data; $('table').innerHTML = `<table><caption>Calibration to quotes</caption><thead><tr><th scope="col">Expiry</th><th scope="col">Strike</th><th scope="col">Quoted IV %</th><th scope="col">Model IV %</th><th scope="col">Error, bps</th></tr></thead><tbody>${c.rows.map(r => `<tr><th scope="row">${r[0]}</th><td>${r[1]}</td><td>${(100 * r[2]).toFixed(3)}</td><td>${(100 * r[3]).toFixed(3)}</td><td>${(1e4 * (r[3] - r[2]) + 0).toFixed(2).replace(/^-(0\.0+)$/, '$1')}</td></tr>`).join('')}</tbody></table>`;
   } else if (view === 'paths' && R.tilt) {
@@ -130,7 +130,8 @@ function table() {
 function crossed() {
   const g = R.deck.legs.find(x => x.name === leg && R.mc?.legs[x.name]?.cross) ?? R.deck.legs.find(x => R.mc?.legs[x.name]?.cross), c = g && R.mc.legs[g.name].cross, names = R.deck.assets?.map(a => esc(a.name));
   if (!c) return '';
-  const cell = (v, e) => `<td title="±${fmt(1.96 * e, 2)}">${fmt(v)}</td>`, heads = n => names.map(a => `<th scope="col">${n} ${a}</th>`).join('');
+  const cell = (v, e) => `<td title="±${fmt(1.96 * e, 2)}">${Math.abs(v) > 1.96 * e ? fmt(v) : `<span class="noise">${fmt(v)}</span> <small>±${fmt(1.96 * e, 2)}</small>`}</td>`,    // what the noise hides is dimmed, and says so
+     heads = n => names.map(a => `<th scope="col">${n} ${a}</th>`).join('');
   return `<table id="cross"><caption>${esc(g.name)} across assets, by Malliavin weights</caption><thead><tr><th scope="col">Asset</th><th scope="col">Delta</th><th scope="col">Vega</th>${heads('Γ')}${heads('∂ρ')}</tr></thead><tbody>${names.map((a, i) => `<tr><th scope="row">${a}</th>${cell(c.Delta[i], c.Delta_se[i])}${cell(c.Vega[i], c.Vega_se[i])}${names.map((_, j) => cell(c.Gamma[i][j], c.Gamma_se[i][j])).join('')}${names.map((_, j) => i === j ? '<td>—</td>' : cell(c.Corr[i][j], c.Corr_se[i][j])).join('')}</tr>`).join('')}</tbody></table>`;
 }
 
