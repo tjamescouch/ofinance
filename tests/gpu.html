@@ -4,14 +4,26 @@
 // Opened by chrome.py. Takes jobs from /jobs, and posts to /result how WebGPU's paths compare with float64's.
 import {parse, RATES} from '/viewer/deck.mjs';
 import {paths, grid, ensemble, fokkerPlanck, ksDistance} from '/viewer/finance.mjs';
+import {Draws, brownian} from '/viewer/finance.mjs';
 import {openGpu, simulateOnGpu} from '/viewer/gpu.mjs';
+import {priceLegOnGpu} from '/viewer/gpu_multiasset.mjs';
+import {priceLeg} from '/viewer/multiasset.mjs';
 const out = {adapter: null, results: {}};
 try {
   const device = await openGpu();
   if (device) {
     out.adapter = device.label || 'unnamed';
-    for (const [name, {deck, density}] of Object.entries(await (await fetch('/jobs')).json())) {
+    for (const [name, {deck, density, several}] of Object.entries(await (await fetch('/jobs')).json())) {
       try {
+        if (several) {    // every leg by the engine for several assets, in float32 on WebGPU and in float64
+          const d = parse(deck), legs = {};
+          for (const g of d.legs) {
+            const on = [d.model, d.assets, d.corr, g, d.mc.paths, d.mc.seed], t0 = performance.now(), {y, ...gpu} = await priceLegOnGpu(device, ...on), t1 = performance.now(); await priceLegOnGpu(device, ...on); const t2 = performance.now();
+            const {y: _, ...cpu} = several === 'gpu' ? {} : priceLeg(...on, {Draws, brownian});
+            legs[g.name] = {gpu, cpu, first_ms: t1 - t0, ms: t2 - t1, cpu_ms: performance.now() - t2};
+          }
+          out.results[name] = {legs}; continue;
+        }
         const d = parse(deck), m = d.model, t = grid(m, d.legs, d.mc.steps, true), t0 = performance.now(), got = await simulateOnGpu(device, d, t), ms = performance.now() - t0;
         const rate = RATES.has(m.kind), book = rate || m.kind === 'basket' ? () => null : s => ensemble(d, s), t1 = performance.now(), want = paths(d, t), cpu_ms = performance.now() - t1, n = t.length - 1, gaps = got.S[n].map((s, p) => Math.abs(s - want.S[n][p]) / (rate ? m.r0 : want.S[n][p])).sort();    // a rate can be zero
         out.results[name] = {ms, cpu_ms, steps: n, start: [got.S[0][0], want.S[0][0]], median: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], most: gaps.at(-1), gpu: book(got), cpu: book(want), ks: density ? ksDistance(got.S[n], fokkerPlanck(m, t[n])) : null};

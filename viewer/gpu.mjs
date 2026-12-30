@@ -5,7 +5,7 @@ import {SOBOL, ERFC} from './tables.mjs';
 import {REPS, bridge, cholesky, cevTable} from './finance.mjs';
 import {merton_comp, kou_comp, hw_shift} from './stochastic.sel.mjs';
 
-const f = x => { const s = String(Math.fround(x)); return /[.e]/.test(s) ? s : s + '.0'; };
+export const f = x => { const s = String(Math.fround(x)); return /[.e]/.test(s) ? s : s + '.0'; };
 
 export async function openGpu() {
   const adapter = await globalThis.navigator?.gpu?.requestAdapter();
@@ -15,7 +15,7 @@ export async function openGpu() {
   return device;
 }
 
-const RANDOM = /* wgsl */`
+export const RANDOM = /* wgsl */`
 fn erf(x: f32) -> f32 {
   let z = abs(x);
   if (z < 0.3) { let y = x * x; return 1.12837917 * x * (1.0 - y * (0.333333333 - y * (0.1 - y * (0.0238095238 - y * 0.00462962963)))); }
@@ -115,16 +115,22 @@ fn Z(e: u32, i: u32) -> f32 { let a = e * (N + 1u) + i; return (W[a + 1u] - W[a]
   }
 }`; };
 
-// {t, S, v} as paths() gives them, or an error; the caller falls back to float64.
-export async function simulateOnGpu(device, deck, t) {
-  const {model: m, mc: {paths, seed}} = deck, basket = m.kind === 'basket', from = FROM[m.kind]?.(m, t, deck.assets) ?? {S: m.S0, v: m.v0};
-  const n = t.length - 1, keep = m.kind === 'heston' || m.kind === 'sabr', factors = basket ? deck.assets.length : keep ? 2 : 1, rows = (n + 1) * (keep ? 2 : 1), made = [];
-  const code = shader(basket ? deck : {model: m}, n, factors, keep, from), order = new Uint32Array(4 * n), weight = new Float32Array(4 * n);
+// The Brownian bridge as the shaders read it: which points each level joins, and with what weights; and each step's length.
+export function bridgeTables(t) {
+  const n = t.length - 1, order = new Uint32Array(4 * n), weight = new Float32Array(4 * n);
   bridge(n).forEach(([c, a, b], l) => {
     order.set([c, a, Math.max(b, 0)], 4 * l);
     if (b < 0) weight[4 * l + 1] = Math.sqrt(t[c] - t[a]); else { const w = (t[c] - t[a]) / (t[b] - t[a]); weight.set([w, Math.sqrt((t[c] - t[a]) * (1 - w))], 4 * l); }
   });
   for (let i = 0; i < n; i++) weight.set([t[i + 1] - t[i], 1 / Math.sqrt(t[i + 1] - t[i])], 4 * i + 2);
+  return {order, weight};
+}
+
+// {t, S, v} as paths() gives them, or an error; the caller falls back to float64.
+export async function simulateOnGpu(device, deck, t) {
+  const {model: m, mc: {paths, seed}} = deck, basket = m.kind === 'basket', from = FROM[m.kind]?.(m, t, deck.assets) ?? {S: m.S0, v: m.v0};
+  const n = t.length - 1, keep = m.kind === 'heston' || m.kind === 'sabr', factors = basket ? deck.assets.length : keep ? 2 : 1, rows = (n + 1) * (keep ? 2 : 1), made = [];
+  const code = shader(basket ? deck : {model: m}, n, factors, keep, from), {order, weight} = bridgeTables(t);
   const buffer = (size, usage) => { const b = device.createBuffer({size, usage}); made.push(b); return b; }, U = GPUBufferUsage;
   const upload = data => { const b = buffer(data.byteLength, U.STORAGE | U.COPY_DST); device.queue.writeBuffer(b, 0, data); return b; };
   const most = Math.floor(Math.min(device.limits.maxStorageBufferBindingSize, 2 ** 28) / (4 * rows) / 64) * 64, stride = Math.min(paths, most, 64 * device.limits.maxComputeWorkgroupsPerDimension);
