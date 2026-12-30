@@ -15,6 +15,7 @@ from scipy.optimize import minimize
 from scipy.special import ndtri
 
 import _stochastic_gen as k
+import multiasset
 from _tables_gen import SOBOL
 
 
@@ -37,12 +38,17 @@ MODELS = {
     "basket": {"r": 0.0},
 }
 RATES = {"vasicek", "cir", "hullwhite"}
-POSITIVE = {"S0", "sigma", "v0", "kappa", "theta", "xi", "alpha", "nu", "eta2", "T", "K", "B", "obs", "dates", "tau", "sigmaJ"}
+POSITIVE = {"S0", "sigma", "v0", "kappa", "theta", "xi", "alpha", "nu", "eta2", "T", "K", "B", "obs", "dates", "tau", "sigmaJ", "lo", "hi", "trigger", "protect", "notional"}
 VANILLA = {"call", "put", "digital-call", "digital-put", "forward"}
 EQUITY_LEGS = VANILLA | {"asian-call", "asian-put", "lookback-call", "lookback-put"}
 RATE_LEGS = {"zcb", "bond-call", "bond-put"}
 BASKET_LEGS = {"basket-call", "basket-put", "bestof-call", "worstof-call", "exchange"}
-LEG_KEYS = {"K", "T", "B", "barrier", "rebate", "ex", "dates", "obs", "avg", "tau"}
+NOTES = {"range-accrual": ("lo", "hi", "coupon", "obs", "dates"), "autocall": ("K", "trigger", "protect", "coupon", "dates")}    # and what each needs
+RAINBOW = {"basket-call", "basket-put", "bestof-call", "bestof-put", "worstof-call", "worstof-put"}
+BASKET_LEGS |= RAINBOW | set(NOTES)
+NOTE_KEYS = {"lo", "hi", "trigger", "protect", "coupon", "notional"}
+MOST_ASSETS, MOST_DATES = 8, 64    # of a leg that multiasset.py prices
+LEG_KEYS = {"K", "T", "B", "barrier", "rebate", "ex", "dates", "obs", "avg", "tau"} | NOTE_KEYS
 DEFAULTS = {".mc": {"paths": 65536, "steps": 64, "seed": 1}, ".pde": {"nx": 800, "nt": 400},
             ".hedge": {"n": [12, 52, 252], "cost": 0.0, "paths": 4096}}
 
@@ -141,13 +147,15 @@ def leg_of(name: str, plain: list[str], kv: dict, at: str) -> dict:
             raise Refused(f"{at}: {key} must be positive, not {v}")
     if "T" not in leg:
         raise Refused(f"{at}: needs T")
-    if leg["kind"] not in ("zcb", "exchange", "lookback-call", "lookback-put") and "K" not in leg:
+    if leg["kind"] not in ("zcb", "exchange", "lookback-call", "lookback-put", "range-accrual") and "K" not in leg:
         raise Refused(f"{at}: needs K")
     if leg["kind"].startswith("asian"):
         leg.setdefault("obs", 12)
         leg.setdefault("avg", "arith")
         if leg["avg"] not in ("arith", "geom"):
             raise Refused(f"{at}: avg is arith or geom")
+    if leg["kind"] in RAINBOW | set(NOTES) or NOTE_KEYS & set(leg):
+        several(leg, at)
     if leg["kind"].startswith("bond"):
         if "tau" not in leg:
             raise Refused(f"{at}: needs tau, the bond's life after T")
@@ -165,13 +173,46 @@ def leg_of(name: str, plain: list[str], kv: dict, at: str) -> dict:
     leg.setdefault("ex", "european")
     if leg["ex"] not in ("european", "american", "bermudan"):
         raise Refused(f"{at}: ex is european, american or bermudan")
-    if leg["ex"] != "european" and leg["kind"] not in ("call", "put"):
+    if leg["ex"] != "european" and leg["kind"] not in {"call", "put"} | RAINBOW | set(NOTES):
         raise Refused(f"{at}: early exercise goes on call and put")
     if leg["ex"] != "european" and leg.get("barrier", "").endswith("in"):
         raise Refused(f"{at}: early exercise of a knock-in is unsupported")
     if leg["ex"] == "bermudan":
         leg.setdefault("dates", 12)
     return leg
+
+
+def several(leg: dict, at: str) -> None:
+    """What the legs on several assets need, beyond K and T."""
+    kind = leg["kind"]
+    for key in ("lo", "hi", "trigger", "protect", "coupon", "notional"):
+        if key in leg and key not in NOTES.get(kind, ()) and not (key == "notional" and kind in NOTES):
+            raise Refused(f"{at}: {key} is unsupported on {kind}")
+    if leg.get("ex") == "american":
+        raise Refused(f"{at}: ex=american is unsupported on several assets; use ex=bermudan dates=N")
+    if "avg" in leg and (not kind.startswith("basket") or leg["avg"] not in ("arith", "geom")):
+        raise Refused(f"{at}: avg is arith or geom, on basket-call and basket-put")
+    for key in NOTES.get(kind, ()):
+        if key not in leg:
+            raise Refused(f"{at}: needs {key}")
+    for key in ("obs", "dates"):
+        if key in leg and (leg[key] != int(leg[key]) or leg[key] > MOST_DATES):
+            raise Refused(f"{at}: {key} must be a whole number, up to {MOST_DATES}")
+    if kind in NOTES:
+        leg.setdefault("notional", 100.0)
+        if leg["coupon"] < 0:
+            raise Refused(f"{at}: coupon must not be negative")
+    if kind == "range-accrual" and leg["lo"] >= leg["hi"]:
+        raise Refused(f"{at}: lo must be below hi")
+    if kind == "range-accrual" and leg["obs"] % leg["dates"]:
+        raise Refused(f"{at}: obs must be a multiple of dates")
+    if kind == "autocall" and leg["protect"] > leg["trigger"]:
+        raise Refused(f"{at}: protect must not be above trigger")
+
+
+def deep(leg: dict) -> bool:
+    """Whether multiasset.py prices the leg, rather than mc_basket."""
+    return leg["ex"] != "european" or leg["kind"] in NOTES or leg["kind"] in ("bestof-put", "worstof-put") or leg.get("avg") == "geom"
 
 
 def check(deck: dict, pairs: list) -> None:
@@ -226,6 +267,9 @@ def check(deck: dict, pairs: list) -> None:
             raise Refused(".model basket: needs two or more .asset cards with different names")
         if any(g["kind"] == "exchange" for g in legs) and len(n) != 2:
             raise Refused("exchange: needs exactly two assets")
+        for g in legs:
+            if deep(g) and len(n) > MOST_ASSETS:
+                raise Refused(f"{g['name']}: {'early exercise' if g['ex'] != 'european' else g['kind']} takes up to {MOST_ASSETS} assets, not {len(n)}")
         c = np.eye(len(n))
         for a, b, rho in pairs:
             if a not in n or b not in n or a == b:
@@ -1703,6 +1747,7 @@ def mc_basket(deck: dict, dr: Draws) -> dict:
     L = L * np.where(np.diag(L) < 0, -1, 1)
     t = np.array(sorted({0.0} | {g["T"] for g in deck["legs"]}))
     z = brownian(dr, t, d)
+    full = lambda g: multiasset.price(m, A, deck["corr"], g, dr.N, dr.seed, Draws, brownian, estimate)
     S = np.empty((d, len(t), dr.N))
     for a in range(d):
         S[a, 0] = A[a]["S0"]
@@ -1710,6 +1755,11 @@ def mc_basket(deck: dict, dr: Draws) -> dict:
             S[a, i + 1] = k.gbm_step(S[a, i], r, A[a]["q"], A[a]["sigma"], t[i + 1] - t[i], np.tensordot(L[a], z[:, i], 1))[0]
     out, total = {"legs": {}, "paths": dr.N}, np.zeros(dr.N)
     for g in deck["legs"]:
+        if deep(g):
+            res = full(g)
+            total = total + g["qty"] * res.pop("paths")
+            out["legs"][g["name"]] = res
+            continue
         j, D = index(t, g["T"]), math.exp(-r * g["T"])
         X = np.array([A[a]["w"] * S[a, j] for a in range(d)])
         if g["kind"].startswith("basket"):
@@ -1728,6 +1778,8 @@ def mc_basket(deck: dict, dr: Draws) -> dict:
         res = {"PV": pv, "se": se}
         for a in range(d):
             res["Delta" + str(a + 1)], res[f"Delta{a + 1}_se"] = estimate(D * dX[a] * X[a] / A[a]["S0"], ctl)
+        if d <= MOST_ASSETS:
+            res |= {n: v for n, v in full(g).items() if n == "cross"}
         out["legs"][g["name"]] = res
         total = total + g["qty"] * D * y
     out.update(tail(total))

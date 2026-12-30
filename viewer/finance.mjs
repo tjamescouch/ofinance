@@ -4,6 +4,7 @@ import * as k from './stochastic.sel.mjs';
 import {ninv, ncdf, lgamma} from './special.mjs';
 import {SOBOL} from './tables.mjs';
 import {Refused, RATES, VANILLA, DEFAULTS} from './deck.mjs';
+import {deep, priceLeg, curve as severalCurve} from './multiasset.mjs';
 
 const {exp, log, sqrt, abs, max, min, PI} = Math;
 const zeros = n => new Float64Array(n);
@@ -591,7 +592,7 @@ export function bridge(n) {    // [index, left, right]: the end first, then midp
   for (let s = 0; s < queue.length; s++) { const [a, b] = queue[s]; if (b - a > 1) { const c = (a + b) >> 1; out.push([c, a, b]); queue.push([a, c], [c, b]); } }
   return out;
 }
-function brownian(dr, t, factors) {
+export function brownian(dr, t, factors) {
   const n = t.length - 1, order = bridge(n);
   return Array.from({length: factors}, (_, f) => {
     const W = [zeros(dr.N)];
@@ -967,9 +968,9 @@ export function tail(total, q = 0.99) {
 
 const SHOWN = {S0: 'Delta', SS: 'Gamma', sigma: 'Vega', r: 'Rho', T: 'Theta', Ss: 'Vanna', ss: 'Volga', v0: 'd_v0', kappa: 'd_kappa', theta: 'd_theta', xi: 'd_xi', rho: 'd_rho', beta: 'd_beta'};
 
-export function monteCarlo(deck, paths = deck.mc.paths) {
+export function monteCarlo(deck, paths = deck.mc.paths, given = {}) {    // given: legs on several assets, if WebGPU has priced them
   const {model: m, legs, mc: o} = deck, dr = new Draws(paths, o.seed), {N} = dr;
-  if (m.kind === 'basket') return mcBasket(deck, dr);
+  if (m.kind === 'basket') return mcBasket(deck, dr, given);
   if (RATES.has(m.kind)) return mcRates(deck, dr);
   const steps = Math.trunc(o.steps), {r, q, S0} = m, straight = legs.filter(g => g.ex === 'european'), out = {legs: {}, paths: N}, total = zeros(N);
   let sim, smooth, mixed; const near = {};
@@ -1104,11 +1105,14 @@ export function paths(deck, t, dr = new Draws(deck.mc.paths, deck.mc.seed)) {
   return {t, S: hw ? x.map((a, i) => { const s = k.hw_shift(t[i], m.r0, m.kappa, m.sigma)[0]; return a.map(e => e + s); }) : x};
 }
 
-function mcBasket(deck, dr) {
+export const MOST_ASSETS = 8;    // of a leg that multiasset.mjs prices
+function mcBasket(deck, dr, given) {
   const {model: {r}, assets: A, legs, corr} = deck, d = A.length, {N} = dr, t = [0, ...new Set(legs.map(g => g.T))].sort((a, b) => a - b), z = brownian(dr, t, d);
   const S = walk(deck, t, z);
   const out = {legs: {}, paths: N}, total = zeros(N);
+  const full = g => given[g.name] ?? priceLeg(deck.model, A, corr, g, N, dr.seed, {Draws, brownian});
   for (const g of legs) {
+    if (deep(g)) { const {y, ...res} = full(g); out.legs[g.name] = res; for (let p = 0; p < N; p++) total[p] += g.qty * y[p]; continue; }
     const j = index(t, g.T), D = exp(-r * g.T), X = A.map((a, e) => S[e][j].map(s => a.w * s)), y = zeros(N), dX = A.map(() => zeros(N)), phi = phiOf(g);
     for (let p = 0; p < N; p++) {
       if (g.kind.startsWith('basket')) { let s = 0; for (const c of X) s += c[p]; if (phi * (s - g.K) > 0) { y[p] = D * phi * (s - g.K); for (const c of dX) c[p] = phi; } }
@@ -1118,6 +1122,7 @@ function mcBasket(deck, dr) {
     }
     const ctl = A.map((a, e) => X[e].map(x => D * x - a.w * a.S0 * exp(-a.q * g.T))), [PV, se] = estimate(y, ctl), res = out.legs[g.name] = {PV, se};
     A.forEach((a, e) => { [res['Delta' + (e + 1)], res[`Delta${e + 1}_se`]] = estimate(X[e].map((x, p) => D * dX[e][p] * x / a.S0), ctl); });
+    if (d <= MOST_ASSETS && !given.quick) { const {cross} = full(g); if (cross) res.cross = cross; }
   }
   return Object.assign(out, tail(total));
 }
@@ -1365,7 +1370,7 @@ export function axis(deck) {
   if (RATES.has(m.kind)) return {name: 'short rate r', at: m.r0, of: g => g.K && g.tau ? scaled(K => -log(K) / g.tau, x => exp(-x * g.tau)) : null, move: x => ({...deck, model: {...m, r0: x}})};
   if (m.kind === 'basket') {
     const parts = assets.map(a => a.w * a.S0), B0 = parts.reduce((a, b) => a + b, 0);
-    return {name: 'basket value', at: B0, of: g => { if (!g.K) return null; const c = g.kind === 'bestof-call' ? B0 / max(...parts) : g.kind === 'worstof-call' ? B0 / min(...parts) : 1; return scaled(K => K * c, x => x / c); }, move: x => ({...deck, assets: assets.map(a => ({...a, S0: a.S0 * x / B0}))})};
+    return {name: 'basket value', at: B0, of: g => { if (!g.K) return null; const c = g.kind.startsWith('bestof') ? B0 / max(...parts) : g.kind.startsWith('worstof') || g.kind === 'autocall' ? B0 / min(...parts) : g.avg === 'geom' ? B0 / exp(parts.reduce((s, x) => s + log(x), 0) / parts.length) : 1; return scaled(K => K * c, x => x / c); }, move: x => ({...deck, assets: assets.map(a => ({...a, S0: a.S0 * x / B0}))})};
   }
   return {name: 'spot S', at: m.S0, of: () => same, move: null, legs};
 }
@@ -1381,7 +1386,7 @@ export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}),
   const curve = g => {
     const formula = closed(m, g, assets, deck.corr), sim = !formula && !rate && (!VANILLA.has(g.kind) || m.kind === 'sabr'), n = sim ? o.simulated : formula && FOURIER.has(m.kind) ? (points - 1) / o.fourier + 1 : points, dead = s => 'B' in g && (g.barrier[0] === 'u' ? s >= g.B : s <= g.B);
     const at_ = sim && 'B' in g ? [...across(n).filter(s => !dead(s)), g.B, ...x.filter(s => dead(s) && s !== g.B)].sort((a, b) => a - b) : across(n);    // beyond a barrier the value is a formula: only the live side is simulated
-    const got = m.kind === 'cir' && g.tau ? at_.map(pdeRates(m, g, o.nx, o.nt, to).read) : !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2).legs[g.name]; });
+    const got = m.kind === 'cir' && g.tau ? at_.map(pdeRates(m, g, o.nx, o.nt, to).read) : !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : m.kind === 'basket' && deep(g) ? severalCurve(m, assets, deck.corr, g, at_.map(v => v / ax.at), o.paths / 2, deck.mc.seed, {Draws, brownian}) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2, {quick: true}).legs[g.name]; });
     if (m.kind === 'basket') { const B = assets.reduce((c, a) => c + a.w * a.S0, 0); for (const r of got) r.Delta = assets.reduce((c, a, i) => c + (r['Delta' + (i + 1)] ?? (i ? NaN : r.Delta)) * a.S0 / B, 0); }    // along the axis every asset moves together
     const h = (to - low) / (n - 1);
     return Object.fromEntries(NAMES.map(k_ => {

@@ -13,12 +13,15 @@ export const MODELS = {
   hullwhite: {r0: null, kappa: null, sigma: null}, basket: {r: 0},
 };
 export const RATES = new Set(['vasicek', 'cir', 'hullwhite']);
-const POSITIVE = new Set(['S0', 'sigma', 'v0', 'kappa', 'theta', 'xi', 'alpha', 'nu', 'eta2', 'T', 'K', 'B', 'obs', 'dates', 'tau', 'sigmaJ']);
+const POSITIVE = new Set(['S0', 'sigma', 'v0', 'kappa', 'theta', 'xi', 'alpha', 'nu', 'eta2', 'T', 'K', 'B', 'obs', 'dates', 'tau', 'sigmaJ', 'lo', 'hi', 'trigger', 'protect', 'notional']);
 export const VANILLA = new Set(['call', 'put', 'digital-call', 'digital-put', 'forward']);
 const EQUITY = new Set([...VANILLA, 'asian-call', 'asian-put', 'lookback-call', 'lookback-put']);
 const RATE = new Set(['zcb', 'bond-call', 'bond-put']);
-const BASKET = new Set(['basket-call', 'basket-put', 'bestof-call', 'worstof-call', 'exchange']);
-const LEG_KEYS = new Set(['K', 'T', 'B', 'barrier', 'rebate', 'ex', 'dates', 'obs', 'avg', 'tau']);
+const NOTES = {'range-accrual': ['lo', 'hi', 'coupon', 'obs', 'dates'], autocall: ['K', 'trigger', 'protect', 'coupon', 'dates']};    // and what each needs
+const RAINBOW = new Set(['basket-call', 'basket-put', 'bestof-call', 'bestof-put', 'worstof-call', 'worstof-put']);
+const BASKET = new Set([...RAINBOW, 'exchange', ...Object.keys(NOTES)]);
+const NOTE_KEYS = ['lo', 'hi', 'trigger', 'protect', 'coupon', 'notional'], MOST_ASSETS = 8, MOST_DATES = 64;    // of a leg that multiasset.mjs prices
+const LEG_KEYS = new Set(['K', 'T', 'B', 'barrier', 'rebate', 'ex', 'dates', 'obs', 'avg', 'tau', ...NOTE_KEYS]);
 export const DEFAULTS = {mc: {paths: 65536, steps: 64, seed: 1}, pde: {nx: 800, nt: 400}, hedge: {n: [12, 52, 252], cost: 0, paths: 4096}};
 
 export function number(text, where) {
@@ -102,8 +105,9 @@ function legOf(name, plain, kv, at) {
     if (POSITIVE.has(key) && g[key] <= 0) no(`${at}: ${key} must be positive, not ${v}`);
   }
   if (!('T' in g)) no(`${at}: needs T`);
-  if (!['zcb', 'exchange', 'lookback-call', 'lookback-put'].includes(g.kind) && !('K' in g)) no(`${at}: needs K`);
+  if (!['zcb', 'exchange', 'lookback-call', 'lookback-put', 'range-accrual'].includes(g.kind) && !('K' in g)) no(`${at}: needs K`);
   if (g.kind.startsWith('asian')) { g.obs ??= 12; g.avg ??= 'arith'; if (!['arith', 'geom'].includes(g.avg)) no(`${at}: avg is arith or geom`); }
+  if (RAINBOW.has(g.kind) || g.kind in NOTES || NOTE_KEYS.some(key => key in g)) several(g, at);
   if (g.kind.startsWith('bond') && !('tau' in g)) no(`${at}: needs tau, the bond's life after T`);
   if ('barrier' in g) {
     if (!['up-out', 'up-in', 'down-out', 'down-in'].includes(g.barrier)) no(`${at}: barrier is up-out, up-in, down-out or down-in`);
@@ -113,10 +117,24 @@ function legOf(name, plain, kv, at) {
   } else if ('B' in g || 'rebate' in g) no(`${at}: B and rebate need barrier=`);
   g.ex ??= 'european';
   if (!['european', 'american', 'bermudan'].includes(g.ex)) no(`${at}: ex is european, american or bermudan`);
-  if (g.ex !== 'european' && g.kind !== 'call' && g.kind !== 'put') no(`${at}: early exercise goes on call and put`);
+  if (g.ex !== 'european' && g.kind !== 'call' && g.kind !== 'put' && !RAINBOW.has(g.kind) && !(g.kind in NOTES)) no(`${at}: early exercise goes on call and put`);
   if (g.ex !== 'european' && (g.barrier ?? '').endsWith('in')) no(`${at}: early exercise of a knock-in is unsupported`);
   if (g.ex === 'bermudan') g.dates ??= 12;
   return g;
+}
+
+// What the legs on several assets need, beyond K and T.
+function several(g, at) {
+  const needs = Object.hasOwn(NOTES, g.kind) ? NOTES[g.kind] : [], note = needs.length > 0;
+  for (const key of NOTE_KEYS) if (key in g && !needs.includes(key) && !(key === 'notional' && note)) no(`${at}: ${key} is unsupported on ${g.kind}`);
+  if (g.ex === 'american') no(`${at}: ex=american is unsupported on several assets; use ex=bermudan dates=N`);
+  if ('avg' in g && (!g.kind.startsWith('basket') || !['arith', 'geom'].includes(g.avg))) no(`${at}: avg is arith or geom, on basket-call and basket-put`);
+  for (const key of needs) if (!(key in g)) no(`${at}: needs ${key}`);
+  for (const key of ['obs', 'dates']) if (key in g && (!Number.isInteger(g[key]) || g[key] > MOST_DATES)) no(`${at}: ${key} must be a whole number, up to ${MOST_DATES}`);
+  if (note) { g.notional ??= 100; if (g.coupon < 0) no(`${at}: coupon must not be negative`); }
+  if (g.kind === 'range-accrual' && g.lo >= g.hi) no(`${at}: lo must be below hi`);
+  if (g.kind === 'range-accrual' && g.obs % g.dates) no(`${at}: obs must be a multiple of dates`);
+  if (g.kind === 'autocall' && g.protect > g.trigger) no(`${at}: protect must not be above trigger`);
 }
 
 function check(deck, pairs) {
@@ -154,6 +172,7 @@ function check(deck, pairs) {
     const n = deck.assets.map(a => a.name);
     if (n.length < 2 || new Set(n).size < n.length) no('.model basket: needs two or more .asset cards with different names');
     if (legs.some(g => g.kind === 'exchange') && n.length !== 2) no('exchange: needs exactly two assets');
+    for (const g of legs) if (n.length > MOST_ASSETS && (g.ex !== 'european' || g.kind in NOTES || ['bestof-put', 'worstof-put'].includes(g.kind) || g.avg === 'geom')) no(`${g.name}: ${g.ex !== 'european' ? 'early exercise' : g.kind} takes up to ${MOST_ASSETS} assets, not ${n.length}`);
     const c = n.map((_, i) => n.map((_, j) => +(i === j)));
     for (const [a, b, rho] of pairs) {
       const i = n.indexOf(a), j = n.indexOf(b);
