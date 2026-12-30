@@ -116,7 +116,7 @@ def market(m, A, corr, leg):
     v = share * s
     sG = math.sqrt(max(v @ corr @ v, 1e-12))
     qG = m["r"] - sG**2 / 2 - share @ (m["r"] - q - s**2 / 2)
-    return {"d": d, "r": m["r"], "X0": X0, "unit": float(X0.mean()), "q": np.r_[q, qG], "s": np.r_[s, sG], "corr": corr, "rho": np.minimum(corr, CLOSE), "share": share, "level": level}
+    return {"d": d, "r": m["r"], "X0": X0, "unit": float(X0.mean()), "q": np.r_[q, qG], "s": np.r_[s, sG], "corr": corr, "rho": np.minimum(corr, CLOSE), "share": share, "level": level, "geom": leg.get("avg") == "geom"}
 
 
 def ranked(leg, x):
@@ -128,13 +128,26 @@ def ranked(leg, x):
     return np.argsort(-x if leg["kind"].startswith("best") else x, axis=0, kind="stable")
 
 
-def features(rows, a, x, W, t, T, soon, order=None):
+def stand_in(a, x):
+    """(level, share, q, s) of the product of powers that follows the basket from log prices x on: the weights the assets have there,
+    path by path. They stay fixed over the step, so its moves are martingales too. Of a geometric basket it is the basket itself."""
+    if a["geom"]:
+        return a["level"], a["share"][:, None], a["q"][-1], a["s"][-1]
+    X = np.exp(x)
+    total = X.sum(axis=0)
+    share = X / total
+    v = share * a["s"][:-1, None]
+    s = np.sqrt(np.maximum((v * (a["corr"] @ v)).sum(axis=0), 1e-12))
+    return np.log(total) - (share * x).sum(axis=0), share, a["r"] - s * s / 2 - (a["r"] - a["q"][:-1] - a["s"][:-1] ** 2 / 2) @ share, s
+
+
+def features(rows, a, x, W, t, T, soon, order, basket):
     """Every feature at time t, given log prices x and Brownian motions W; soon is the next date."""
     d, r, D = a["d"], a["r"], math.exp(-a["r"] * t)
     who = np.arange(d)[:, None] if order is None else order
     own = np.arange(x.shape[1])[None]
-    q, s = (np.vstack([v[who] + 0 * x, np.full((1, x.shape[1]), v[d])]) for v in (a["q"], a["s"]))
-    y, B = np.vstack([x[who, own], a["level"] + a["share"] @ x]), W[who, own]
+    q, s = (np.vstack([v[who] + 0 * x, np.zeros((1, x.shape[1])) + of]) for v, of in ((a["q"], basket[2]), (a["s"], basket[3])))
+    y, B = np.vstack([x[who, own], basket[0] + (basket[1] * x).sum(axis=0)]), W[who, own]
     out = np.empty((len(rows), x.shape[1]))
     for n, (what, i, j, K, e, unit) in enumerate(rows):
         tau = (soon if e else T) - t
@@ -172,8 +185,8 @@ def rows_at(leg, p, a, rows, i, W):
     """The regressors of step i: the features and the payoff now, then the moves of the features over the step."""
     t, T = p["t"], p["t"][-1]
     x, x1 = logs(a, W[:, i], t[i]), logs(a, W[:, i + 1], t[i + 1])
-    order = ranked(leg, x)
-    now, then = (features(rows, a, y, W[:, j], t[j], T, t[i + 1], order) for y, j in ((x, i), (x1, i + 1)))
+    order, basket = ranked(leg, x), stand_in(a, x)
+    now, then = (features(rows, a, y, W[:, j], t[j], T, t[i + 1], order, basket) for y, j in ((x, i), (x1, i + 1)))
     flow, dead, end = settle(leg, p, i, x) if i else (0.0, np.zeros(W.shape[2], bool), np.zeros(W.shape[2]))
     move = (then - now)[1:]
     if i == 0:

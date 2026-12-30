@@ -65,6 +65,22 @@ BSKT   1 basket-call K=150 T=1
 WORST  1 worstof-call K=65 T=1
 .end
 `],
+  ['worst_of', 'Autocall, worst-of and range notes', `* Four correlated shares. The issuer may stop RANGE and the holder may stop WORST: see their lower and upper bounds.
+.model basket r=0.04
+.asset OIL  S0=100 q=0.03 sigma=0.26
+.asset BANK S0=100 q=0.04 sigma=0.22
+.asset CHIP S0=100 q=0.0  sigma=0.30
+.asset FOOD S0=100 q=0.02 sigma=0.16
+.corr OIL BANK 0.5
+.corr OIL CHIP 0.3
+.corr BANK CHIP 0.5
+.corr BANK FOOD 0.4
+.corr CHIP FOOD 0.3
+NOTE   1 autocall T=3 dates=6 K=100 trigger=100 protect=50 coupon=0.18
+WORST -1 worstof-put K=100 T=1 ex=bermudan dates=4
+RANGE  1 range-accrual T=2 obs=24 dates=8 lo=70 hi=150 coupon=0.09 ex=bermudan
+.end
+`],
   ['bonds', 'Vasicek bond options', `* A mean-reverting short rate, and options on a zero-coupon bond.
 .model vasicek r0=0.03 kappa=0.4 theta=0.045 sigma=0.012
 ZERO  1 zcb T=5

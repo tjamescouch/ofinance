@@ -34,7 +34,7 @@ full.onmessage = ({data: {id, part, ...d}}) => {
   document.body.classList.remove('stale');
   if (part === 'refused' || part === 'error') { working(false); R = {refused: d.message}; notice(d.message, true); $('status').textContent = part === 'error' ? 'failed' : 'refused'; if (part === 'error') console.error(d.stack); render(); say(d.message); return; }
   if (part === 'price') { R = {deck: d.deck, price: d.price, pending: true}; if (leg && !d.deck.legs.some(g => g.name === leg)) leg = null; notice(); }
-  else if (part === 'mc') { R.mc = d.mc; for (const [n, r] of Object.entries(d.mc.legs)) { const p = R.price.legs[n]; p.mc = r; p.best ??= r.refused ? null : r; if (!p.closed && !p.pde && !r.refused) p.tele = telemetry(R.deck.model, R.deck.legs.find(g => g.name === n), r); } }
+  else if (part === 'mc') { R.mc = d.mc; R.several = {by: d.by, why: d.why, ms: d.ms}; notice(); for (const [n, r] of Object.entries(d.mc.legs)) { const p = R.price.legs[n]; p.mc = r; p.best ??= r.refused ? null : r; if (!p.closed && !p.pde && !r.refused) p.tele = telemetry(R.deck.model, R.deck.legs.find(g => g.name === n), r); } }
   else if (part === 'tilt') { leaning = false; R.tilt = d.tilt === null || !$('tilt-on').checked ? null : d; if (R.tilt) d.image = phosphor(d.columns, 160); if (next) { next = false; lean(); } else if (R.tilt && view === 'paths') say(tilted(d)); }
   else if (part === 'cloud') { R.cloud = d; if (!d.refused) d.image = phosphor(d.columns, d.rows); notice(); }
   else if (part === 'done') { working(false); R.pending = false; R.ms = d.ms; summary(); }
@@ -55,6 +55,7 @@ function notice(message, bad = false) {
   if (message) out.push(['bad', (bad ? '✕ ' : '') + message]);
   for (const n of R.deck?.notices ?? []) out.push(['', '! ' + n]);
   if (R.cloud?.why) out.push(['', `! ${R.cloud.why}; paths were drawn in float64 on the CPU`]);
+  if (R.several?.why) out.push(['', `! ${R.several.why}; legs on several assets were priced in float64 on the CPU`]);
   for (const w of R.calibration?.data?.warnings ?? []) out.push(['bad', '! ' + w]);
   $('notices').innerHTML = out.map(([c, t]) => `<p class="${c}">${esc(t)}</p>`).join(''); $('notices').hidden = !out.length;
 }
@@ -108,7 +109,7 @@ function render() {
 
 function table() {
   if (!R.deck || !R.price) { $('table').innerHTML = ''; $('ledger').innerHTML = ''; return; }
-  const ci = r => r?.refused ? `<small title="${esc(r.refused)}">refused</small>` : r ? `${fmt(r.PV, 6)} <small>±${fmt(1.96 * r.se, 2)}</small>` : R.pending ? '<small>…</small>' : '—';
+  const ci = r => r?.refused ? `<small title="${esc(r.refused)}">refused</small>` : r ? `${fmt(r.PV, 6)} <small>±${fmt(1.96 * r.se, 2)}</small>${r.upper === undefined ? '' : `<br><small title="The lower bound, and the upper bound by duality, on the value of the right to exercise early">${fmt(r.lower, 6)} to ${fmt(r.upper, 6)}</small>`}` : R.pending ? '<small>…</small>' : '—';
   const row = g => { const p = R.price.legs[g.name] ?? {}, b = p.best ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${p.stale && !p.closed ? fmt(b.PV, 6) : fmt(p.closed?.PV, 6)}</td><td>${fmt(p.pde?.PV, 6)}</td><td class="${p.stale ? 'stale' : ''}">${ci(p.mc)}</td><td>${p.tele?.IV ? (100 * p.tele.IV).toFixed(2) : '—'}</td>${GREEKS.map(n => `<td>${fmt(b[n] ?? (n === 'Delta' && b.Delta1 !== undefined ? b.Delta1 : NaN))}</td>`).join('')}</tr>`; };
   if (view === 'calibration' && R.calibration?.data) {
     const c = R.calibration.data; $('table').innerHTML = `<table><caption>Calibration to quotes</caption><thead><tr><th scope="col">Expiry</th><th scope="col">Strike</th><th scope="col">Quoted IV %</th><th scope="col">Model IV %</th><th scope="col">Error, bps</th></tr></thead><tbody>${c.rows.map(r => `<tr><th scope="row">${r[0]}</th><td>${r[1]}</td><td>${(100 * r[2]).toFixed(3)}</td><td>${(100 * r[3]).toFixed(3)}</td><td>${(1e4 * (r[3] - r[2]) + 0).toFixed(2).replace(/^-(0\.0+)$/, '$1')}</td></tr>`).join('')}</tbody></table>`;
@@ -117,10 +118,20 @@ function table() {
   } else if (view === 'hedge' && R.hedge?.data) $('table').innerHTML = `<table><caption>Replication error</caption><thead><tr><th scope="col">Rebalances</th><th scope="col">Mean P&amp;L</th><th scope="col">Standard deviation</th><th scope="col">sd × √N</th></tr></thead><tbody>${R.hedge.data.runs.map(r => `<tr><th scope="row">${r.n}</th><td>${fmt(r.mean)}</td><td>${fmt(r.sd)}</td><td>${fmt(r.sd * Math.sqrt(r.n))}</td></tr>`).join('')}</tbody></table>`;
   else if (R.deck.legs.length) $('table').innerHTML = `<table><caption>Prices and Greeks by leg</caption><thead><tr><th scope="col">Leg</th><th scope="col">Qty</th><th scope="col">Closed / Fourier</th><th scope="col">PDE</th><th scope="col">Monte Carlo</th><th scope="col">IV %</th>${GREEKS.map(g => `<th scope="col">${g}</th>`).join('')}</tr></thead><tbody>${R.deck.legs.map(row).join('')}<tr class="total"><th scope="row">Book</th><td></td><td colspan="2" title="Each leg by its closed form, else its PDE, else Monte Carlo">${fmt(total('PV'), 6)}</td><td></td><td></td>${GREEKS.map(n => `<td>${fmt(total(n))}</td>`).join('')}</tr></tbody></table>`;
   else $('table').innerHTML = '';
+  if (view !== 'hedge' && view !== 'calibration') $('table').innerHTML += crossed();
   const m = R.mc, mg = m?.martingale, bits = [];
   if (mg) bits.push(`martingale error <b>${fmt(mg[0], 2)}</b> ±${fmt(1.96 * mg[1], 2)}`);
   if (m?.VaR99 !== undefined) bits.push(`VaR 99% <b>${fmt(m.VaR99)}</b>`, `CVaR 99% <b>${fmt(m.CVaR99)}</b>`);
+  if (R.several?.by) bits.push(`several assets: <b>${esc(R.several.by)}</b>, ${Math.round(R.several.ms)} ms`);
   $('ledger').innerHTML = bits.join(' · ');
+}
+
+// The chosen leg's Greeks across assets, or the first leg's that has them: a row to an asset.
+function crossed() {
+  const g = R.deck.legs.find(x => x.name === leg && R.mc?.legs[x.name]?.cross) ?? R.deck.legs.find(x => R.mc?.legs[x.name]?.cross), c = g && R.mc.legs[g.name].cross, names = R.deck.assets?.map(a => esc(a.name));
+  if (!c) return '';
+  const cell = (v, e) => `<td title="±${fmt(1.96 * e, 2)}">${fmt(v)}</td>`, heads = n => names.map(a => `<th scope="col">${n} ${a}</th>`).join('');
+  return `<table id="cross"><caption>${esc(g.name)} across assets, by Malliavin weights</caption><thead><tr><th scope="col">Asset</th><th scope="col">Delta</th><th scope="col">Vega</th>${heads('Γ')}${heads('∂ρ')}</tr></thead><tbody>${names.map((a, i) => `<tr><th scope="row">${a}</th>${cell(c.Delta[i], c.Delta_se[i])}${cell(c.Vega[i], c.Vega_se[i])}${names.map((_, j) => cell(c.Gamma[i][j], c.Gamma_se[i][j])).join('')}${names.map((_, j) => i === j ? '<td>—</td>' : cell(c.Corr[i][j], c.Corr_se[i][j])).join('')}</tr>`).join('')}</tbody></table>`;
 }
 
 const DRAW = {paths: drawPaths, payoff: drawPayoff, smile: drawSmile, pde: drawPde, calibration: drawCalibration, hedge: drawHedge};

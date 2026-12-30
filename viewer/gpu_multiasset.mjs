@@ -37,7 +37,7 @@ struct Params { seed: u32, first: u32, half: u32, date: u32 }
 const N = ${n}u; const D = ${d}u; const F = ${F}u; const C = ${C}u; const NF = ${paths}u; const RIDGE = ${f(RIDGE)}; const SIGN = ${f(p.sign)};
 const ERFC = array<f32, 14>(${Array.from(ERFC.slice(0, 14), f)});
 ${RANDOM}${wgsl}
-${array('X0', a.X0)} ${array('Qs', a.q)} ${array('Ss', a.s)} ${array('SHARE', a.share)}
+${array('X0', a.X0)} ${array('Qs', a.q)} ${array('Ss', a.s)} ${array('SHARE', a.share)} var<private> LEVEL: f32 = ${f(a.level)};
 ${array('CORR', flat(a.corr))} ${array('RHO', flat(a.rho))} ${array('LOW', flat(L))} ${array('INV', P ? flat(P) : [0])}
 var<private> W: array<f32, ${d * (n + 1)}>; var<private> w: array<f32, ${d}>; var<private> x: array<f32, ${d + 1}>; var<private> who: array<u32, ${d + 1}>;
 var<private> Z: array<f32, ${C}>; var<private> ft: array<f32, ${F}>;
@@ -53,9 +53,19 @@ fn draw(path: u32) {    // independent Brownian motions on every date
 // The correlated ones on date i. W itself is never rewritten: Metal's compiler has lost a store that did.
 fn motion(i: u32) { for (var e = 0u; e < D; e++) { var y = 0.0; for (var c = 0u; c <= e; c++) { y += LOW[e * D + c] * W[i * D + c]; } w[e] = y; } }
 fn price_at(t: f32) {    // log prices, the stand-in for the basket last
-  var y = ${f(a.level)};
+  var y = LEVEL;
   for (var e = 0u; e < D; e++) { x[e] = log(asset_at(X0[e], ${f(a.r)}, Qs[e], Ss[e], t, w[e])[0]); y += SHARE[e] * x[e]; }
   x[D] = y;
+}
+fn stand_in() {${g.kind.startsWith('basket') && g.avg !== 'geom' ? `    // the basket's follower from here on, as in multiasset.mjs
+  var sum = 0.0; var v = 0.0; var drift = 0.0;
+  for (var i = 0u; i < D; i++) { SHARE[i] = exp(x[i]); sum += SHARE[i]; }
+  LEVEL = log(sum);
+  for (var i = 0u; i < D; i++) {
+    SHARE[i] /= sum; LEVEL -= SHARE[i] * x[i]; drift += SHARE[i] * (${f(a.r)} - Qs[i] - 0.5 * Ss[i] * Ss[i]);
+    for (var j = 0u; j <= i; j++) { v += select(2.0, 1.0, i == j) * SHARE[i] * Ss[i] * CORR[i * D + j] * SHARE[j] * Ss[j]; }
+  }
+  v = max(v, 1e-12); Qs[D] = ${f(a.r)} - 0.5 * v - drift; Ss[D] = sqrt(v); x[D] = log(sum);` : ''}
 }
 fn rank() { for (var i = 0u; i < D; i++) { var j = i; ${way ? `while (j > 0u) { if (!(${f(way)} * x[who[j - 1u]] < ${f(way)} * x[i])) { break; } who[j] = who[j - 1u]; j--; }` : ''} who[j] = i; } who[D] = D; }
 fn features(i: u32, soon: u32) {
@@ -84,7 +94,7 @@ fn settle(i: u32) -> vec4<f32> {
 fn chosen(i: u32, end: f32, stay: f32) -> bool { return facts[i].w > 0.5 && SIGN * (end - stay) > 0.0 && (SIGN < 0.0 || end > 0.0); }
 // The regressors of step i, once w holds the motions of its start: the features and the payoff now, then the moves of the features.
 fn regressors(i: u32) -> vec4<f32> {
-  price_at(facts[i].x); rank(); features(i, i + 1u);
+  price_at(facts[i].x); rank(); stand_in(); features(i, i + 1u);
   var o = vec4<f32>(0.0); if (i > 0u) { o = settle(i); }
   for (var n = 0u; n < F; n++) { Z[n] = select(ft[n], 0.0, i == 0u && n > 0u); if (n > 0u) { Z[F + n] = -ft[n]; } }
   Z[F] = select(0.0, o.z / ${f(c.notional)}, facts[i].w > 0.5 && o.y < 0.5);

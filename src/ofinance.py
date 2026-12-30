@@ -2075,6 +2075,15 @@ def main(argv: list[str] | None = None) -> int:
             mc = r["mc"] or {}
             print(f"{g['name']:12s}{g['qty']:6g}{show((r['closed'] or {}).get('PV'), 13)}{show((r['pde'] or {}).get('PV'), 13)}{show(mc.get('PV'), 13)}"
                   f" {'+-' + format(1.96 * mc['se'], '.2g') if 'se' in mc else '':>9s}" + "".join(show(r["best"].get(n), 11) for n in ("Delta", "Gamma", "Vega")))
+        for g in deck["legs"]:
+            mc = out["legs"][g["name"]]["mc"] or {}
+            if "upper" in mc:
+                print(f"{g['name']}: between {mc['lower']:.6g} and {mc['upper']:.6g}")
+            if "cross" in mc:
+                names, c = [a["name"] for a in deck["assets"]], mc["cross"]
+                print(f"{g['name'] + ' by asset':16s}{'Delta':>11s}{'Vega':>11s}" + "".join(f"{'Gamma ' + a:>13s}" for a in names) + "".join(f"{'dV/drho ' + a:>15s}" for a in names))
+                for i, a in enumerate(names):
+                    print(f"{a:16s}{c['Delta'][i]:11.4g}{c['Vega'][i]:11.4g}" + "".join(f"{v:13.4g}" for v in c["Gamma"][i]) + "".join(f"{v:15.4g}" if i != j else f"{'-':>15s}" for j, v in enumerate(c["Corr"][i])))
         if out["mc"] and out["mc"].get("martingale"):
             drift, se = out["mc"]["martingale"]
             print(f"martingale error {drift:.2g} +-{1.96 * se:.2g}")

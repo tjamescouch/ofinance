@@ -48,7 +48,7 @@ function market(r, A, corr, g) {
   let v = 0, drift = 0, level = geom ? 0 : log(sum);
   for (let i = 0; i < d; i++) { drift += share[i] * (r - q[i] - s[i] ** 2 / 2); if (!geom) level -= share[i] * log(X0[i]); for (let j = 0; j < d; j++) v += share[i] * s[i] * corr[i][j] * share[j] * s[j]; }
   v = max(v, 1e-12);
-  return {d, r, X0, unit: sum / d, q: [...q, r - v / 2 - drift], s: [...s, sqrt(v)], corr, rho: corr.map(c => c.map(x => min(x, CLOSE))), share, level};
+  return {d, r, X0, unit: sum / d, q: [...q, r - v / 2 - drift], s: [...s, sqrt(v)], corr, rho: corr.map(c => c.map(x => min(x, CLOSE))), share, level, geom};
 }
 
 // How the features of a step count the assets: 1 from the highest, -1 from the lowest, 0 as the deck does.
@@ -60,13 +60,24 @@ function ranked(way, x, who) {
 
 export function setup({r}, assets, corr, g, {cross = true} = {}) {
   const p = plan(g, r), a = market(r, assets, corr, g), rows = table(g, a), L = cholesky(corr);
-  const flat = e => Float64Array.from(rows, r => r[e]), columns = {what: flat(0), one: Int32Array.from(flat(1)), two: Int32Array.from(flat(2)), strike: flat(3), soon: flat(4), unit: flat(5), rho: Float64Array.from(a.rho.flatMap(r => [...r])), y: zeros(a.d + 1)};
+  const flat = e => Float64Array.from(rows, r => r[e]), columns = {what: flat(0), one: Int32Array.from(flat(1)), two: Int32Array.from(flat(2)), strike: flat(3), soon: flat(4), unit: flat(5), rho: Float64Array.from(a.rho.flatMap(r => [...r])), y: zeros(a.d + 1), share: Float64Array.from(a.share), q: Float64Array.from(a.q), s: Float64Array.from(a.s), level: a.level};
   return {g, p, a, rows, columns, L, P: cross ? inverted(L) : null, assets, way: ranking(g), F: rows.length, C: 2 * rows.length, phi: g.kind.endsWith('call') ? 1 : -1, notional: g.notional ?? a.unit};    // C regressors: F features, the payoff, F - 1 moves
 }
 
+// The product of powers that follows the basket from log prices x on: the weights the assets have there. They stay fixed over the step,
+// so its moves are martingales too. Of a geometric basket it is the basket itself.
+function standIn({a, g, columns: c}, x) {
+  if (a.geom || !g.kind.startsWith('basket')) return;
+  const {d, r, corr} = a; let sum = 0, v = 0, drift = 0;
+  for (let i = 0; i < d; i++) sum += c.share[i] = exp(x[i]);
+  c.level = log(sum);
+  for (let i = 0; i < d; i++) { c.share[i] /= sum; c.level -= c.share[i] * x[i]; drift += c.share[i] * (r - c.q[i] - c.s[i] ** 2 / 2); for (let j = 0; j <= i; j++) v += (i === j ? 1 : 2) * c.share[i] * c.s[i] * corr[i][j] * c.share[j] * c.s[j]; }
+  v = max(v, 1e-12); c.q[d] = r - v / 2 - drift; c.s[d] = sqrt(v);
+}
+
 function features({a, columns, p, F}, x, W, i, soon, who, out, at) {
-  const t = p.t[i], long = p.t[p.n] - t, short = p.t[soon] - t, {d, r, q, s, corr, share} = a, {what, one, two, strike, soon: ends, unit, rho, y} = columns, D = exp(-r * t);
-  let mean = a.level; for (let e = 0; e < d; e++) { y[e] = x[e]; mean += share[e] * x[e]; }
+  const t = p.t[i], long = p.t[p.n] - t, short = p.t[soon] - t, {d, r, corr} = a, {what, one, two, strike, soon: ends, unit, rho, y, share, q, s} = columns, D = exp(-r * t);
+  let mean = columns.level; for (let e = 0; e < d; e++) { y[e] = x[e]; mean += share[e] * x[e]; }
   y[d] = mean;
   for (let n = 0; n < F; n++) {
     const u = who[one[n]], tau = ends[n] ? short : long; let v = 1;
@@ -126,7 +137,7 @@ const chosen = ({p}, i, end, stay) => p.can[i] && p.sign * (end - stay) > 0 && (
 // The regressors of step i for one path, into Z from `at`: the features and the payoff now, then the moves of the features.
 function regressors(c, W, i, q, w, x, who, next, o, Z, at, pooled) {
   const {F, way, p} = c;
-  state(c, W, i, q, w, x); ranked(way, x, who); features(c, x, w, i, i + 1, who, Z, at);
+  state(c, W, i, q, w, x); ranked(way, x, who); standIn(c, x); features(c, x, w, i, i + 1, who, Z, at);
   if (i) settle(c, i, x, o); else o[0] = o[1] = o[2] = 0;
   Z[at + F] = p.can[i] && !o[1] ? o[2] / c.notional : 0;
   state(c, W, i + 1, q, w, x); features(c, x, w, i + 1, i + 1, who, next, 0);

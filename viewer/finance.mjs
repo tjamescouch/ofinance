@@ -1376,7 +1376,7 @@ export function axis(deck) {
 }
 
 // Every leg's value and Greeks along that axis. Legs that cost more than a formula are computed on fewer points and joined up.
-const FULL = {points: 121, simulated: 31, paths: 2048, fourier: 1, nx: 800, nt: 400, solve: undefined, keep: (key, make) => make()};
+const FULL = {points: 121, simulated: 31, paths: 2048, several: 1024, fourier: 1, nx: 800, nt: 400, solve: undefined, keep: (key, make) => make()};
 export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}), o = FULL) {
   const {model: m, legs, assets} = deck, ax = axis(deck), marks = [ax.at], rate = RATES.has(m.kind);
   for (const g of legs) { const f = ax.of(g); if (f && g.K) marks.push(f.x(g.K)); if (g.B) marks.push(g.B); }
@@ -1386,7 +1386,7 @@ export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}),
   const curve = g => {
     const formula = closed(m, g, assets, deck.corr), sim = !formula && !rate && (!VANILLA.has(g.kind) || m.kind === 'sabr'), n = sim ? o.simulated : formula && FOURIER.has(m.kind) ? (points - 1) / o.fourier + 1 : points, dead = s => 'B' in g && (g.barrier[0] === 'u' ? s >= g.B : s <= g.B);
     const at_ = sim && 'B' in g ? [...across(n).filter(s => !dead(s)), g.B, ...x.filter(s => dead(s) && s !== g.B)].sort((a, b) => a - b) : across(n);    // beyond a barrier the value is a formula: only the live side is simulated
-    const got = m.kind === 'cir' && g.tau ? at_.map(pdeRates(m, g, o.nx, o.nt, to).read) : !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : m.kind === 'basket' && deep(g) ? severalCurve(m, assets, deck.corr, g, at_.map(v => v / ax.at), o.paths / 2, deck.mc.seed, {Draws, brownian}) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2, {quick: true}).legs[g.name]; });
+    const got = m.kind === 'cir' && g.tau ? at_.map(pdeRates(m, g, o.nx, o.nt, to).read) : !ax.move ? profile(deck, g, at_, o.solve && (() => o.solve(g)), o.paths) : m.kind === 'basket' && deep(g) ? severalCurve(m, assets, deck.corr, g, at_.map(v => v / ax.at), o.several, deck.mc.seed, {Draws, brownian}) : at_.map(v => { const d = ax.move(v); return closed(d.model, g, d.assets, d.corr) ?? monteCarlo({...d, legs: [g], mc: {...d.mc, steps: min(d.mc.steps, 16)}}, o.paths / 2, {quick: true}).legs[g.name]; });
     if (m.kind === 'basket') { const B = assets.reduce((c, a) => c + a.w * a.S0, 0); for (const r of got) r.Delta = assets.reduce((c, a, i) => c + (r['Delta' + (i + 1)] ?? (i ? NaN : r.Delta)) * a.S0 / B, 0); }    // along the axis every asset moves together
     const h = (to - low) / (n - 1);
     return Object.fromEntries(NAMES.map(k_ => {
@@ -1404,7 +1404,7 @@ export function book(deck, points = FULL.points, round = (lo, hi) => ({lo, hi}),
 
 // One frame of a drag: the table and the diagram from one coarse solve per leg. `memo` holds what the last frame computed,
 // so only the leg that moved costs anything. The full solve follows when the drag ends.
-export const DRAG = {nx: 400, nt: 100, heston: [160, 30, 25], points: 81, simulated: 16, paths: 1024, fourier: 2};
+export const DRAG = {nx: 400, nt: 100, heston: [160, 30, 25], points: 81, simulated: 16, paths: 1024, several: 256, fourier: 2};
 export function frame(deck, memo = new Map(), round = undefined) {
   const {model: m, assets, corr} = deck, now = new Map(), legs = {};
   const keep = (key, make) => { const v = now.get(key) ?? memo.get(key) ?? make(); now.set(key, v); return v; };

@@ -3,6 +3,8 @@ import * as f from './finance.mjs';
 import {parse, Refused, RATES} from './deck.mjs';
 import {divisions} from './plot.mjs';
 import {openGpu, simulateOnGpu} from './gpu.mjs';
+import {priceLegOnGpu} from './gpu_multiasset.mjs';
+import {deep} from './multiasset.mjs';
 
 const memo = new Map();
 let latest = 0, wanted = 'payoff', gpu, tilt = null, drawn = null;    // tilt: the volatility to reweight to, as a share of the model's own; drawn: the last paths
@@ -37,11 +39,13 @@ async function run({id, text, view, leg, quick}) {
     calibration: () => attempt('calibration', () => { if (!deck.calibrate) throw new Refused('nothing to calibrate: add .quote T K iv lines and a .calibrate heston, sabr or svi card'); return {...f.calibrate(deck), F: Object.fromEntries(deck.quotes.map(q => [q[0], deck.model.S0 * Math.exp((deck.model.r - deck.model.q) * q[0])]))}; }),
     hedge: () => attempt('hedge', () => f.hedge(deck)),
   };
-  const left = new Set([view, 'mc', ...Object.keys(stages)]);
+  const slow = deck.model.kind === 'basket' && deck.legs.some(deep);
+  if (slow) try { gpu ??= await opened(); } catch { /* several() says why */ }
+  const left = new Set([...(slow && gpu ? ['mc'] : []), view, 'mc', ...Object.keys(stages)]);    // on WebGPU such legs are priced sooner than their curves are drawn
   while (left.size) {
     await breathe(); if (latest !== id) return;
-    const stage = left.has(wanted) ? wanted : [...left][0]; left.delete(stage);
-    if (stage === 'mc') { if (deck.legs.length) { const s = performance.now(), mc = f.monteCarlo(deck); post(id, 'mc', {mc, ms: performance.now() - s}); } } else await stages[stage]();
+    const stage = slow && gpu && left.has('mc') ? 'mc' : left.has(wanted) ? wanted : [...left][0]; left.delete(stage);
+    if (stage === 'mc') { if (deck.legs.length) { const s = performance.now(), {given, ...how} = await several(id, deck); if (latest !== id) return; const mc = f.monteCarlo(deck, deck.mc.paths, given); post(id, 'mc', {mc, ...how, ms: performance.now() - s}); } } else await stages[stage]();
   }
   post(id, 'done', {ms: performance.now() - t0});
 }
@@ -54,14 +58,31 @@ function lean({deck, sim, vol, columns, density}) {
   return {tilt, ...told, columns: c, density: density(c[n]), paths: w.length};
 }
 
+// The legs on several assets, by WebGPU where it can: {given: {leg: result}, by, why}. monteCarlo prices in float64 whatever is not given.
+async function several(id, deck) {
+  const {model: m, assets, corr, legs, mc} = deck, given = {}, missed = new Set();
+  if (m.kind !== 'basket') return {given};
+  const mine = legs.filter(g => assets.length <= f.MOST_ASSETS || deep(g));
+  if (!mine.length) return {given};
+  try { gpu ??= await opened(); } catch (e) { missed.add(e.message.split('\n')[0]); }
+  if (gpu) for (const g of mine) {
+    if (latest !== id) break;
+    try { given[g.name] = await priceLegOnGpu(gpu, m, assets, corr, g, mc.paths, mc.seed); } catch (e) { missed.add(`${g.name}: ${e.message.split('\n')[0]}`); }
+  } else if (!missed.size) missed.add('WebGPU is unavailable here');
+  const done = Object.keys(given).length;
+  return {given, by: done === mine.length ? `WebGPU ${gpu.label ?? ''}`.trim() : done ? 'WebGPU and float64 CPU' : 'float64 CPU', why: [...missed].join('; ')};
+}
+
+async function opened() { const device = await openGpu() ?? undefined; device?.lost.then(() => { if (gpu === device) gpu = undefined; }); return device; }
+
 async function cloud(id, deck) {
   const {model: m, legs, mc} = deck, t0 = performance.now();
   if (!legs.length) return post(id, 'cloud', {refused: 'the deck has no legs, so there is no horizon to simulate to'});
   let sim, by = 'float64 CPU, Sobol + antithetic', summary = null, why = '';
   const equity = !RATES.has(m.kind) && m.kind !== 'basket', grid = f.grid(m, legs, Math.trunc(mc.steps), true);
   try {
-    gpu ??= await openGpu() ?? undefined;
-    if (gpu) { gpu.lost.then(() => { gpu = undefined; }); sim = await simulateOnGpu(gpu, deck, grid); by = `WebGPU ${gpu.label ?? ''}`.trim(); } else why = 'WebGPU is unavailable here';
+    gpu ??= await opened();
+    if (gpu) { sim = await simulateOnGpu(gpu, deck, grid); by = `WebGPU ${gpu.label ?? ''}`.trim(); } else why = 'WebGPU is unavailable here';
   } catch (e) { why = `WebGPU failed (${e.message.split('\n')[0]})`; gpu = undefined; }
   sim ??= f.paths(deck, grid);
   if (equity && m.kind !== 'sabr') summary = f.ensemble(deck, sim);
