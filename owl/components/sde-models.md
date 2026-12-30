@@ -15,7 +15,7 @@ stochastic differential equation drift and diffusion laws written once so every 
 - derive the exact symbolic Itô infinitesimal generator `L f = df/dt + mu * df/dx + 0.5 * sigma^2 * d2f/dx2` on any smooth observable `f(t, x)` via first- and second-order symbolic differentiation
 - step correlated multi-asset baskets, absorbing-zero `CEV` (`S^(1 - beta)` moment-matched transitions), full-truncation / quadratic-exponential Heston variance, jump-diffusion, `SABR`, and mean-reverting short-rate paths across Python, JavaScript, and WebGPU without negative-variance `NaN`s
 - simulate non-Markovian rough-volatility paths (`rBergomi` and rough Heston driven by fractional Brownian Volterra kernels `K(t - s) = (t - s)^(H - 0.5)` with Hurst exponent `0 < H < 0.5` and hybrid multifactor Markovian lifting) authored directly in `.sel` [not-implemented: today's volatility models are Markovian (`GBM`, `CEV`, `Heston`, `SABR`, and jump-diffusion); fractional Brownian kernel convolution and rough Bergomi `.sel` path stepping are not yet built]
-- refuse `CEV` with `beta > 1` by name [unclear: refuse it, or support it? decks up to `beta = 1.5` are accepted today, and at `beta = 1.5`, `sigma = 0.8`, 5 years an at-the-money call on 100 is 59.8 by Monte Carlo and 8.5 by PDE]
+- refuse `CEV` with `beta > 1` by name, in every engine and on the page, until Monte Carlo and PDE agree there [not-implemented: decks up to `beta = 1.5` are accepted today, and at `beta = 1.5`, `sigma = 0.8`, 5 years an at-the-money call on 100 is 59.8 by Monte Carlo and 8.5 by PDE]
 
 ## interfaces
 
