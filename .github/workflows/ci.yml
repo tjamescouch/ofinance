@@ -26,7 +26,8 @@ jobs:
           repository: tjamescouch/sel2metal
           ref: 8283b608a3b90b3a0f3c0698b4981343f01285e1
           path: .sel2metal
-      - run: make -C .sel2metal PORTABLE=1 -j4 build-portable/sel2metal
+      # clang, because the numbering of temporaries follows the compiler's order of evaluation, and clang made the committed files
+      - run: make -C .sel2metal PORTABLE=1 CXX=clang++ -j4 build-portable/sel2metal
       - run: pip install -r requirements.txt
       - run: pytest -n auto -ra
         env:
