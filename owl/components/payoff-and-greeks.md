@@ -25,5 +25,5 @@ depends on:
 
 ## invariants
 
-- European call and put prices and all five primary Greeks (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`) satisfy put-call parity (`C - P = S0 * exp(-q*T) - K * exp(-r*T)`) within `1e-10` on PDE and closed-form solves and within statistical standard error on pathwise Monte Carlo
+- European call and put prices and all five primary Greeks (`Delta`, `Gamma`, `Vega`, `Theta`, `Rho`) satisfy put-call parity (`C - P = S0 * exp(-q*T) - K * exp(-r*T)`) within `1e-10` on PDE and closed-form solves [partial: the browser's jump-diffusion PDE rounds more under strong jumps, up to `6e-7` at three jumps a year of size `0.6` over three years] and within statistical standard error on pathwise Monte Carlo
 - pathwise automatic-differentiation `Delta` and `Vega` on smooth payoffs have strictly lower Monte Carlo variance than unseeded bump-and-revalue finite differences and match common-random-number central differences within `1e-6` per path [partial: paths that cross a strike inside the bump do not match; the test requires `99.8%` of paths to]

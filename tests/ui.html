@@ -39,6 +39,11 @@ try {
   put.setPointerCapture = () => {}; put.hasPointerCapture = () => true; put.releasePointerCapture = () => {};
   move('pointerdown', 0); for (let i = 1; i <= 10; i++) { move('pointermove', i * 4); await sleep(16); } await until('a frame', () => /frame in/.test($('#status').textContent)); r.frame = $('#status').textContent; move('pointerup', 40); await sleep(100); await idle();
   r.dragged = [deck(), $('#table').textContent];
+  const sent = [], post = W.Worker.prototype.postMessage; W.Worker.prototype.postMessage = function (m) { if (m.text && !m.quick) sent.push(m.text); return post.call(this, m); };    // the full solves asked for
+  $('#deck').value = '.model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\n.mc paths=1024 steps=8\nA 1 put K=100 T=1 ex=american\nC 1 call K=100 T=1'; $('#run').click(); await sleep(100); await idle();
+  sent.length = 0; for (let i = 0; i < 4; i++) { const pinA = $('[data-strike="A"]'); pinA.focus(); pinA.dispatchEvent(new W.KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true})); await sleep(60); }
+  const rows = () => all('#table tbody tr').map(e => [...e.children].map(c => c.textContent));
+  await until('a quick estimate', () => /≈/.test($('#table').textContent)); r.rough = rows(); await idle(); r.settled = rows(); r.sent = [sent, deck()]; W.Worker.prototype.postMessage = post;
   await preset('american_put'); $('#tab-paths').click(); await sleep(150); await idle(); r.american = $('#table').textContent;
   await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
   await preset('heston'); r.feller = $('#notices').textContent;

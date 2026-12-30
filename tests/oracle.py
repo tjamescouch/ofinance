@@ -16,6 +16,16 @@ def curve(r: float):
     return ql.YieldTermStructureHandle(ql.FlatForward(TODAY, r, DC))
 
 
+def heston_bermudan(m: dict, K: float, dates: int) -> float:
+    """A put over one year of 300 days, so that 12, 25 and 50 dates fall on whole ones: every rate is scaled to QuantLib's year.
+    Its finite differences on two grids, combined to cancel their leading error."""
+    y = 365 / 300
+    model = ql.HestonModel(ql.HestonProcess(curve(m["r"] * y), curve(m["q"] * y), quote(m["S0"]), m["v0"] * y, m["kappa"] * y, m["theta"] * y, m["xi"] * y, m["rho"]))
+    option = ql.VanillaOption(ql.PlainVanillaPayoff(ql.Option.Put, K), ql.BermudanExercise([TODAY + 300 // dates * (i + 1) for i in range(dates)]))
+    coarse, fine = (priced(option, ql.FdHestonVanillaEngine(model, 100 * n, 100 * n, 40 * n, 0, ql.FdmSchemeDesc.ModifiedCraigSneyd()))["PV"] for n in (1, 2))
+    return (4 * fine - coarse) / 3
+
+
 def quote(x: float):
     return ql.QuoteHandle(ql.SimpleQuote(x))
 

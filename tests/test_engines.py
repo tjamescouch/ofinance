@@ -6,6 +6,7 @@ import pytest
 from scipy import special, stats
 
 import js
+import oracle
 import ofinance as f
 
 GBM = ".model gbm S0=100 r=0.05 q=0.02 sigma=0.2\n"
@@ -53,9 +54,13 @@ HESTON_FINE = [
     ("put K=100 T=1 barrier=down-in B=85", 6.26647, -3.2989),
     ("digital-call K=100 T=1", 0.58272, 0.0211),
     ("call K=100 T=1 barrier=up-out B=130 rebate=2", 6.36360, 0.4675),
-    ("call K=100 T=1 barrier=up-out B=115", 1.41817, 1.6964),
+    ("call K=100 T=1 barrier=up-out B=115", 1.41757, 1.6964),    # PV from QuantLib, as below
     ("call K=100 T=2 barrier=up-out B=150", 9.73561, 0.7509),
 ]
+
+
+KNOCK_OUTS = [(0.7, "call K=80 T=1 barrier=down-out B=90", 15.5183), (0.95, "call K=80 T=1 barrier=down-out B=90", 15.3641),
+              (0.95, "call K=100 T=1 barrier=down-out B=90 rebate=10", 13.1827), (0.7, "put K=100 T=1 barrier=down-in B=85", 4.5053)]
 
 
 @pytest.mark.parametrize("leg, pv, theta", HESTON_FINE)
@@ -67,12 +72,34 @@ def test_heston_pde_against_a_much_finer_grid(leg, pv, theta):
         assert got["Theta"] == pytest.approx(theta, abs=5e-3)
 
 
+# PV by QuantLib's FdHestonBarrierEngine on 200, 400 and 800 steps (t and S; 0.4 times as many in v), extrapolated: its error is of first and second order
+@pytest.mark.parametrize("rho, leg, pv", KNOCK_OUTS)
+def test_heston_barriers_where_the_value_jumps_against_quantlib(rho, leg, pv):
+    text = MODELS["heston"].replace("rho=-0.7", f"rho={rho}") + "A 1 " + leg
+    deck = f.parse(text)
+    for got in (f.pde(deck["model"], deck["legs"][0]), js.run({"x": {"do": "price", "deck": text + "\n.mc paths=512 steps=4"}})["x"]["legs"]["A"]["pde"]):
+        assert got["PV"] == pytest.approx(pv, abs=1e-3)
+
+
+@pytest.mark.parametrize("dates", [12, 25, 50])
+def test_heston_bermudan_against_quantlib(dates):
+    text = f".model heston S0=100 r=0.08 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 put K=100 T=1 ex=bermudan dates={dates}\n.mc paths=512 steps=4"
+    deck = f.parse(text)
+    want = oracle.heston_bermudan(deck["model"], 100, dates)
+    for got in (f.pde(deck["model"], deck["legs"][0]), js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["A"]["pde"]):
+        assert got["PV"] == pytest.approx(want, abs=1e-3)
+
+
 @pytest.mark.parametrize("leg", [*(leg for leg, *_ in HESTON_FINE[:4]), "put K=100 T=1 ex=bermudan dates=4"])
 def test_heston_rho_is_what_revaluing_gives(leg):
-    deck = f.parse(MODELS["heston"] + "A 1 " + leg)
+    text = MODELS["heston"] + "A 1 " + leg
+    deck = f.parse(text)
     m, g = deck["model"], deck["legs"][0]
     up, dn = (f.pde(m | {"r": m["r"] + e}, g)["PV"] for e in (1e-3, -1e-3))
-    assert f.pde(m, g)["Rho"] == pytest.approx((up - dn) / 2e-3, rel=3e-3)
+    ours, theirs = f.pde(m, g), js.run({"x": {"do": "price", "deck": text + "\n.mc paths=512 steps=4"}})["x"]["legs"]["A"]["pde"]
+    assert ours["Rho"] == pytest.approx((up - dn) / 2e-3, rel=3e-3)
+    for n in PRIMARY:
+        assert theirs[n] == pytest.approx(ours[n], rel=1e-7, abs=1e-8), n
 
 
 @pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton", "kou"])

@@ -448,12 +448,12 @@ export function pde2d(m, leg, nx = 440, nv = 80, nt = 100, unit = 1, rhoToo = tr
   for (let i = 0; i < N; i++) V.fill(meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0), i * M, (i + 1) * M);
   const american = leg.ex === 'american', dates = leg.ex === 'bermudan' ? leg.dates : 1, formula = leg.ex === 'european' && !upB && !dnB, slopes = rhoToo && !formula && !american;    // formula: V = e^(-rT) E[phi(S_T)], whose slope in r is T (S Delta - V)
   // steps that grow from expiry, and from every exercise date, on: the kinks there would otherwise cost an order of accuracy
-  const n = dates > 1 || leg.ex === 'bermudan' ? max(2, Math.round(nt / dates)) : nt, when = Array.from({length: n + 1}, (_, i) => T / dates * (i / n) ** 2), three = () => [zeros(size), zeros(size), zeros(size)];
+  const n = dates > 1 || leg.ex === 'bermudan' ? unit * max(2, Math.ceil(nt / unit / dates)) : nt, when = Array.from({length: n + 1}, (_, i) => T / dates * (i / n) ** 2), three = () => [zeros(size), zeros(size), zeros(size)];
   const f = three(), e = three(), y0 = zeros(size), R = zeros(size), [f0, f1, f2] = f, [g0, g1, g2] = e, held = american ? zeros(size) : null;    // held: what holding on loses per unit of time where it is exercised
   const dV = zeros(size), [df, de, dy0, dR, U0, U1, U2, U3] = slopes ? [three(), three(), ...Array.from({length: 6}, () => zeros(size))] : [];
   for (let s = 0; s < n * dates; s++) {
     const dt = when[s % n + 1] - when[s % n], w = HV * dt;
-    if (s % n < 2) {
+    if (s < 2) {
       const [op, up] = operators(dt / 2, true);
       for (let half = 0; half < 2; half++) {
         split(V, reb, op, f); for (let p = 0; p < size; p++) V[p] += dt / 2 * (f0[p] + (held ? held[p] : 0)); solve1(V, dt / 2, op, reb);
@@ -550,11 +550,11 @@ function twoGrids(solve, ...grid) {
   return {...both(fine, coarse), read: s => both(fine.read(s), coarse.read(s)), ...(fine.plain && {plain: s => both(fine.plain(s), coarse.plain(s))})};
 }
 
-// Finer where an option in the money is knocked out, so that its value jumps to the rebate along the barrier, and the correlation
-// makes the variance fall on the way there, so that the jump stays sharp.
+// Finer where the value jumps at the barrier, the option being worth something else there at expiry than the rebate, and the
+// correlation makes the variance fall on the way there, so that the jump stays sharp.
 function hestonGrid(m, g) {
-  const phi = phiOf(g), alive = g.barrier && (g.kind.startsWith('digital') || phi * (g.B - g.K) > 0) && g.barrier[0] === (phi > 0 ? 'u' : 'd') && phi * m.rho < 0;
-  return alive ? [880, 120, 200] : [440, 80, 100];
+  const jump = g.barrier && max(phiOf(g) * (g.B - g.K), 0) !== (g.rebate ?? 0);
+  return jump && (g.barrier[0] === 'u' ? m.rho < 0 : m.rho > 0) ? [880, 240, 300] : [440, 80, 100];
 }
 
 // `surface`: one grid only, with the whole solution.
@@ -562,7 +562,7 @@ export function pde(m, g, o = DEFAULTS.pde, surface = false) {
   if (RATES.has(m.kind)) return pdeRates(m, g, Math.trunc(o.nx), Math.trunc(o.nt));
   if (!VANILLA.has(g.kind)) return null;
   if (LINE.has(m.kind)) return surface ? pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), true) : twoGrids((nx, nt) => pde1d(m, g, nx, nt), Math.trunc(o.nx), Math.trunc(o.nt));
-  return m.kind === 'heston' && g.kind !== 'forward' ? surface ? pde2d(m, g, 440, 80, 100, 1, false) : twoGrids((...grid) => pde2d(m, g, ...grid), ...hestonGrid(m, g)) : null;
+  return m.kind === 'heston' && g.kind !== 'forward' ? surface ? pde2d(m, g, 440, 80, 100) : twoGrids((...grid) => pde2d(m, g, ...grid), ...hestonGrid(m, g)) : null;
 }
 
 // --- the forward equation ---
@@ -1254,13 +1254,15 @@ export function price(deck, mc = monteCarlo(deck)) {
 export function profile(deck, g, spots, solve = () => pde(deck.model, g, {nx: 600, nt: 200}, true), paths = 2048) {
   const m = deck.model, grid_ = VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston');
   let solved = null;
-  return spots.map(S0 => {
+  const out = spots.map(S0 => {
     const at0 = {...m, S0, ...(m.kind === 'cev' ? {sigma: m.sigma * (S0 / m.S0) ** (m.beta - 1)} : {})}, dead = 'B' in g && (g.barrier[0] === 'u' ? S0 >= g.B : S0 <= g.B);
     if (dead && g.barrier.endsWith('out')) return {PV: g.rebate ?? 0, Delta: 0, Gamma: 0, Vega: 0, Theta: 0, Rho: 0, Vanna: 0, Volga: 0};
     const c = closed(at0, dead ? (({B, barrier, rebate, ...rest}) => rest)(g) : g); if (c) return c;
     if (grid_) { solved ??= solve(); return dead ? solved.plain(S0) : solved.read(S0); }
     return monteCarlo({...deck, model: at0, legs: [g], mc: {...deck.mc, steps: min(deck.mc.steps, 32)}}, paths).legs[g.name];
   });
+  if (solved && !('Rho' in solved)) for (const o of out) delete o.Rho;    // a drag leaves Rho out: a 0 past the barrier alone would mislead
+  return out;
 }
 export const payoffAt = (g, S) => { const phi = phiOf(g); return g.kind === 'forward' ? S - g.K : g.kind.startsWith('digital') ? +(phi * (S - g.K) > 0) : g.K === undefined ? NaN : g.barrier?.endsWith('out') && (g.barrier[0] === 'u' ? S >= g.B : S <= g.B) ? g.rebate ?? 0 : max(phi * (S - g.K), 0); };
 
@@ -1498,8 +1500,8 @@ export function frame(deck, memo = new Map(), round = undefined) {
   const keep = (key, make) => { const v = now.get(key) ?? memo.get(key) ?? make(); now.set(key, v); return v; };
   const solve = ({name, qty, ...law}) => keep(JSON.stringify(['solution', m, law]), () => m.kind === 'heston' ? pde2d(m, law, ...DRAG.heston, 1, false) : pde(m, law, DRAG, true));
   for (const g of deck.legs) {
-    const best = closed(m, g, assets, corr) ?? (RATES.has(m.kind) ? solve(g) : VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston') ? solve(g).read(m.S0) : null);
-    if (best) legs[g.name] = best;
+    const exact = closed(m, g, assets, corr), best = exact ?? (RATES.has(m.kind) ? solve(g) : VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston') ? solve(g).read(m.S0) : null);
+    if (best) legs[g.name] = exact ? best : {...best, rough: true};    // from a coarse grid: the page says so
   }
   const drawn = book(deck, DRAG.points, round, {...DRAG, solve, keep});
   memo.clear(); for (const [key, v] of now) memo.set(key, v);

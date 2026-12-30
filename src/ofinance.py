@@ -831,13 +831,13 @@ def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100, unit: 
         return along(o[0] + (rs - r) - (qs - q), o[3], rs, reb), along(slope * np.ones(nv + 1), 0.0, slope, reb)
 
     # steps that grow from expiry, and from every exercise date, on: the kinks there would otherwise cost an order of accuracy
-    n = max(2, round(nt / nd)) if ex == "bermudan" else nt
+    n = unit * max(2, math.ceil(nt / unit / nd)) if ex == "bermudan" else nt    # twice as many on the finer of two grids, always
     grid = T / (nd if ex == "bermudan" else 1) * (np.arange(n + 1) / n) ** 2
     held = np.zeros_like(V)    # what holding on loses per unit of time where an American option is exercised
     for i in range(n * (nd if ex == "bermudan" else 1)):
         dt = grid[i % n + 1] - grid[i % n]
         w = HV * dt
-        if i % n < 2:
+        if i < 2:    # an exercise date leaves a kink in the slope only, which the scheme damps itself: damping there costs more than it saves
             op, up = operators(dt / 2, True)
             for _ in range(2):
                 V1 = solve1(V + dt / 2 * (F0(V, reb) + held), dt / 2, op)
@@ -962,11 +962,12 @@ def two_grids(solve, *grid: int) -> dict:
 
 
 def heston_grid(m: dict, leg: dict) -> tuple[int, int, int]:
-    """Finer where an option in the money is knocked out, so that its value jumps to the rebate along the barrier, and the
+    """Finer where the value jumps at the barrier, the option being worth something else there at expiry than the rebate, and the
     correlation makes the variance fall on the way there, so that the jump stays sharp."""
-    alive = "B" in leg and (leg["kind"].startswith("digital") or phi_of(leg) * (leg["B"] - leg["K"]) > 0) and leg["barrier"][0] == ("u" if phi_of(leg) > 0 else "d")
-    alive = alive and phi_of(leg) * m["rho"] < 0
-    return (880, 120, 200) if alive else (440, 80, 100)
+    if "B" not in leg:
+        return 440, 80, 100
+    jump = max(phi_of(leg) * (leg["B"] - leg["K"]), 0) != leg.get("rebate", 0.0)
+    return (880, 240, 300) if jump and (m["rho"] < 0 if leg["barrier"][0] == "u" else m["rho"] > 0) else (440, 80, 100)
 
 
 def pde(deck_or_model: dict, leg: dict, opts: dict | None = None) -> dict | None:

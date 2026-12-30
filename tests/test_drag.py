@@ -28,6 +28,15 @@ def test_a_frame_is_close_to_the_full_solve(decks, close):
         assert np.abs(a - b).max() < close * np.abs(b).max(), k
 
 
+def test_the_rho_diagram_of_a_heston_knock_out_is_there_on_both_sides():
+    text = ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 call K=100 T=1 barrier=up-out B=115\n.mc paths=512 steps=4"
+    got = js.run({"book": {"do": "book", "deck": text}, "price": {"do": "price", "deck": text}, "frame": {"do": "frames", "decks": [text]}})
+    x, rho = np.array(got["book"]["x"]), np.array(got["book"]["legs"]["A"]["Rho"], float)
+    assert np.isfinite(rho).all() and (rho[x >= 115] == 0).all()
+    assert np.interp(100, x, rho) == pytest.approx(got["price"]["legs"]["A"]["best"]["Rho"], rel=0.03)
+    assert not np.isfinite(np.array(got["frame"][0]["book"]["legs"]["A"]["Rho"], float)).any()    # a drag leaves it out, on both sides
+
+
 def test_reused_work_changes_nothing():
     text = GBM + "A 1 put K={} T=1 ex=american\nB -2 put K=100 T=1 ex=bermudan dates=4\nC 1 asian-call K=100 T=1 obs=4\nD 1 put K=100 T=1 ex=american\n"
     drag = [text.format(k) for k in (100, 101, 103, 100)]
