@@ -12,6 +12,8 @@ A deck is plain text. `*` or `#` starts a comment line, `;` comments out the res
 | `.corr A B rho` | a correlation of two assets |
 | `.quote T K iv [weight]` | a quoted implied volatility |
 | `.calibrate heston`, `sabr beta=0.5` or `svi` | fit the quotes |
+| `.calibrate localvol noise=1 nodes=24` | fit a mesh of local volatility σ(t, S) to the quotes |
+| `.calibrate slv noise=1 nodes=24` | fit a mesh of leverage L(t, S) on the volatility of `.model heston` |
 | `.mc paths=65536 steps=64 seed=1` | Monte Carlo; paths are a multiple of 64 |
 | `.pde nx=800 nt=400` | the one-dimensional grid |
 | `.hedge n=12,52,252 cost=0 paths=4096` | the hedging experiment; cost is a fraction of the value traded |
@@ -51,12 +53,28 @@ Spreads and straddles are several legs. What an engine cannot price is refused b
 
 Vega, Vanna and Volga are per 1.00 of volatility, Theta is per year, Rho per 1.00 of rate. Under Heston, Vega is the derivative by √v0. For a bond, Rho and Gamma are the first and second derivatives by today's short rate.
 
+### Volatility meshes
+
+`localvol` fits dS/S = (r − q) dt + σ(t, S) dW. `slv` fits dS/S = (r − q) dt + L(t, S) √v dW with v from the `.model heston` card, whose `v0 kappa theta xi rho` stay as given. The mesh has a row at time 0 and at each expiry, and up to `nodes` spots (8 to 60): the strikes and S0 where they are far enough apart, points between them, and one past either end. Between nodes the logarithm is linear in t and ln S; past the edges it is flat.
+
+The fit minimizes Σ weight · (error / `noise`)² plus a roughness: the squared second derivative in ln S and the squared change over √t, with a weak pull to the starting level. `noise` is the size of error, in basis points of volatility, that the quotes are trusted to (0.01 to 1000). Raise it for rough quotes: a smoother surface then fits them less closely.
+
+Refused by name: fewer than two expiries, fewer than three quotes at an expiry, the same quote twice, a volatility outside 0.01 to 3, a strike more than 5 standard deviations from the forward, `slv` without `.model heston`, and quotes for which no stable leverage exists.
+
+Two checks follow every fit, because a small error at the quotes does not prove a good surface:
+
+- **The grid.** The fitted mesh is priced again on a finer, wider grid, and three times the RMS change is reported as what the grid may be off by. Over 2 bps it is a warning.
+- **The search.** A fit that ran out of steps while more than 5% of its objective could still go says so.
+
+The fitted mesh is shown and audited, but legs are still priced under the `.model` card, and the view says so.
+
 ## The workbench
 
 - **Drag a strike or barrier**, or focus it with Tab and press ← → (Shift for larger steps). Only that number in the deck changes.
 - **Hover or arrow-key** over a curve or surface for the values there. Drag a 3D surface to turn it, or hold Shift with the arrow keys.
 - **⌘↵ / Ctrl↵** runs the deck. **SHARE** puts the whole deck in the link; nothing is uploaded. **CSV** saves the table.
 - **Reweight to volatility**, on PATHS & DENSITY, gives the drawn paths new weights so that S is lognormal with the volatility you choose at every leg's expiry. The table then compares each leg before and after, with Black–Scholes at that volatility beside them. A leg that depends only on S at expiry should match Black–Scholes; for a barrier or an average, the difference is what the model's own paths add.
+- **On CALIBRATION**, a fitted mesh has buttons for the smiles, the residuals, the local volatility and, under `slv`, the leverage. A long fit says how far it is, and the other views stay usable while it runs.
 - Results that belong to the previous deck are dimmed until the new ones arrive.
 
 ## How it computes
@@ -72,6 +90,7 @@ SEL2METAL=path/to/sel2metal .venv/bin/python src/live.py
 - **Monte Carlo.** Scrambled Sobol points, Brownian bridge, antithetic pairs and control variates. Heston's variance takes Andersen's quadratic-exponential step, so it is never negative. The Python and JavaScript engines draw the same numbers.
 - **WebGPU** draws the path cloud for every model, in about 50 ms for 65,536 paths of 64 steps on an Apple-silicon Mac, against 0.4–1.5 s on the CPU. For a basket the cloud shows the basket's value; for short rates, the rate. It also gives the cloud's density, VaR and CVaR, in float32; the summary is taken in float64. Prices and Greeks in the table always come from the float64 engines. Under SABR, baskets and short rates, so do VaR and CVaR. Without WebGPU the CPU draws the same paths, and the page says so.
 - **Calibration.** Several starts of bounded L-BFGS-B with the exact gradient, then a check for butterfly and calendar arbitrage.
+- **Mesh calibration.** One forward sweep prices every quote: Dupire's equation in K / F for `localvol` (400 × 160 grid), the Fokker–Planck equation of (S / F, v) for `slv` (240 × 48 × 90, Craig–Sneyd splitting, with more steps where the expiries lie far apart, since the split is only stable while σ²Δt / Δx² stays bounded). The adjoint of the same discrete steps, with each step's derivative from `sel/stochastic.sel`, gives the exact gradient, and one adjoint sweep per quote gives the rows of a damped Gauss–Newton step. `slv` starts from the leverage σ(t, S) / √E[v | S] of the fitted local volatility.
 
 ## Accuracy
 
@@ -85,7 +104,23 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 | Monte Carlo | the larger of 3 standard errors and 5e-4 of S0 |
 | American Monte Carlo | not above the price of the same contract with 50 exercise dates; at most 1e-3 below it, beyond 3 standard errors |
 
+For volatility meshes, on sheets of 6 to 66 quotes made by a Heston model or by QuantLib from a known local volatility:
+
+| Result | Tolerance | Measured |
+|---|---|---|
+| adjoint gradient against central differences, relative to its norm, from a day to three years, with weights from 0.01 to 100 and `xi` from 0.02 to 1.5 | 1e-7 at a bump of 1e-4 | error falls as the bump squared |
+| fitted against quoted volatility | 0.5 bps RMS, 2 bps at worst | 0.38 and 1.6 bps |
+| QuantLib's price of the fitted mesh, as volatility (`slv` at `xi` up to 0.6, `rho` down to -0.6) | 2 bps RMS, 5 bps at worst | 1.0 and 2.4 bps |
+| known local volatility, within one standard deviation of spot | 50 bps RMS | 10 bps |
+| Python against JavaScript, fitted volatilities | 1e-6 bps | 1e-9 bps |
+
 ## Limits
+
+- **A mesh is only known where there are quotes.** Between the strikes of a 20-quote sheet its smiles were within 3 bps of the truth, but up to 63 bps off in the quarter-width drawn past the outer strikes; with three strikes per expiry, 39 bps between them and 181 past them.
+- **Rough quotes.** With 5 bps of random error in 66 quotes and `noise=5`, the fit came within 3.6 bps RMS of the clean surface (`slv` 4.0), and within 4.7 (4.9) at `noise=1`. With 20 bps and `noise=20`, 10.7.
+- **Quotes that hold arbitrage** cannot be fitted by any surface. The fault is named with its expiry and strikes, the error stays visible in the residuals, and the fit is not repaired.
+- **Strong volatility of variance** under `slv` outruns the grid. QuantLib's price of the fitted mesh differed by 4 bps RMS at `xi` 1 and `kappa` 1, by 17 at `xi` 1.5, and by 3 at `xi` 0.6 with `rho` -0.95, against 1 bp or less at `xi` 0.3 to 0.6 with milder `rho`. The grid check warned of all of these. With 66 quotes at `rho` -0.95 the density broke down, and the fit was refused.
+- **Time to fit a mesh** in Node on an Apple-silicon Mac: 20 quotes 0.9 s (`slv` 5 s), 66 quotes 3 s (12 s), 250 quotes over ten expiries 5 to 7 s (33 to 40 s). Expiries far apart need more steps under `slv`: 9 quotes at 1 day, 7 days, and 3 years took 26 s.
 
 - **± covers sampling only.** CEV, SABR, CIR and Heston paths also carry an error from the time step, which shrinks as `steps` grows. That is why the Monte Carlo tolerance has a second term.
 - **CEV with paths at zero.** Below `beta` 0.99 each step is a normal draw in S^(1−beta), cut off at zero, with the exact mean and variance of CEV over that step. In 54 cases, `beta` 0.05 to 0.9 and `sigma` 0.2 to 0.8 over half a year to 5 years, with up to 56% of the paths ending at zero, 65,536 paths of 64 steps came within 0.13% of S0 of the exact price, but for one: at `beta` 0.9, `sigma` 0.8 and 5 years a far call was 0.41% out, from sampling its long upper tail. The PDE was within 0.03% in all of them. With 4 steps the error reached 0.34%.
@@ -107,6 +142,7 @@ Tolerances the tests enforce, on 300 seeded decks against QuantLib and for both 
 | `src/ofinance.py` | the reference engine, and a command line |
 | `src/run.py` | serves the workbench locally |
 | `viewer/finance.mjs`, `deck.mjs`, `special.mjs` | the browser engine |
+| `viewer/mesh.mjs` | calibration of volatility meshes |
 | `viewer/gpu.mjs`, `worker.mjs` | WebGPU paths; the background worker |
 | `viewer/app.mjs`, `plot.mjs`, `presets.mjs`, `index.html` | the page |
 | `tests/oracle.py` | the QuantLib decks and answers |

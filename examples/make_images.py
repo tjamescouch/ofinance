@@ -169,6 +169,51 @@ def calibrate_svi(deck):
     return fig
 
 
+def calibrate_localvol(deck):
+    fit, m = f.calibrate(deck), deck["model"]
+    known = lambda t, S: 0.17 + 0.05 * t / (0.5 + t) - 0.07 * np.exp(-0.6 * t) * np.tanh(4 * np.log(S / 100))    # what the quotes were made from
+    fig, (a, b) = figure(1, 2)
+    for (T, (kk, w, _)), shade in zip(fit["slices"].items(), (INK, "#c8c8ce", "#96969d", "#6c6c74")):
+        F = m["S0"] * math.exp((m["r"] - m["q"]) * T)
+        a.plot(F * np.exp(kk), 100 * np.sqrt(np.maximum(w, 0) / T), color=shade, label=f"{T:g} y")
+        a.plot(*zip(*((x[1], 100 * x[2]) for x in fit["rows"] if x[0] == T)), "o", ms=6, mfc=BACK, mec=shade, mew=1.6)
+    a.legend(title="line: fit · ring: quote", loc="upper right", fontsize=10, title_fontsize=10)
+    a.set(title=f"28 quotes, {fit['rms_bps']:.2f} bp rms", xlabel="strike K ($)", ylabel="implied volatility (%)", xlim=(55, 155), ylim=(14, 26))
+    mesh = fit["mesh"]
+    for t, shade in ((0.4, INK), (1.0, "#b4b4bb"), (2.0, "#7a7a82")):
+        S = np.linspace(55, 170, 200)
+        b.plot(S, 100 * known(t, S), color=shade, label=f"t = {t:g} y")
+        i = int(np.argmin(np.abs(np.array(mesh["t"]) - t)))
+        inside = [x[1] for x in fit["rows"] if x[0] == t]
+        for s, v in zip(mesh["S"], mesh["vol"][i]):
+            b.plot(s, 100 * v, "o", ms=5.5, mfc=shade if min(inside) <= s <= max(inside) else BACK, mec=shade, mew=1.4)
+    b.legend(title="line: truth · dot: fit\nring: past the quotes", loc="upper right", fontsize=10, title_fontsize=10)
+    b.set(title="The local volatility", xlabel="spot S ($)", ylabel="local volatility (%)", xlim=(55, 170), ylim=(12, 29))
+    return fig
+
+
+def calibrate_slv(deck):
+    fit, m = f.calibrate(deck), deck["model"]
+    fig, (a, b) = figure(1, 2)
+    for T, shade in ((0.25, INK), (2.0, "#96969d")):
+        (kk, w, _), F = fit["slices"][T], m["S0"] * math.exp((m["r"] - m["q"]) * T)
+        K = F * np.exp(kk)
+        keep = (K > 77) & (K < 123)
+        a.plot(K[keep], 100 * np.sqrt(w / T)[keep], color=shade, label=f"{T:g} y, with leverage")
+        a.plot(K[keep], [100 * f.heston_iv([m[n] for n in ("v0", "kappa", "theta", "xi", "rho")], m["S0"], x, T, m["r"], m["q"])[0] for x in K[keep]], color=shade, ls=(0, (4, 2)), lw=1.8, label=f"{T:g} y, Heston alone")
+        a.plot(*zip(*((x[1], 100 * x[2]) for x in fit["rows"] if x[0] == T)), "o", ms=7, mfc=BACK, mec=shade, mew=1.8)
+    a.legend(title="ring: quote", loc="upper right", fontsize=10, title_fontsize=10)
+    a.set(title=f"20 quotes, {fit['rms_bps']:.3f} bp rms", xlabel="strike K ($)", ylabel="implied volatility (%)", xlim=(76, 124), ylim=(16, 34))
+    mesh = fit["mesh"]
+    b.axhline(1, color=DIM, lw=1.4, ls=(0, (2, 2)))
+    for t, shade in ((0.25, INK), (1.0, "#b4b4bb"), (2.0, "#7a7a82")):
+        i = int(np.argmin(np.abs(np.array(mesh["t"]) - t)))
+        b.plot(mesh["S"], mesh["leverage"][i], "o-", ms=5, color=shade, label=f"t = {t:g} y")
+    b.legend(loc="upper right", fontsize=10)
+    b.set(title="The leverage that does it", xlabel="spot S ($)", ylabel="leverage L(t, S)", xlim=(76, 124), ylim=(0.7, 1.6))
+    return fig
+
+
 def cev(deck):
     m, T = deck["model"], 1.0
     K = np.linspace(60, 150, 46)
