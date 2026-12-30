@@ -9,6 +9,7 @@ continuous oracle verification holding both the python reference engine and the 
 3. seeded `>= 250`-deck differential corpus spanning vanilla, barrier, American, Asian, lookback, correlated basket, Heston, Merton jump-diffusion, `CEV`, `SABR`, and short-rate families compares both the Python reference solver and the browser solver directly against `QuantLib` (`< 1e-7` relative on closed-form, `< 5e-4` on 1d Crank-Nicolson PDE and American early exercise, `< 1e-3` on 2d Heston PDE, and `< max(3 * stderr, 5e-4 * S0)` on variance-reduced Monte Carlo).
 4. Fokker-Planck versus Itô duality and WebGPU parity checks evolve `65,536` WebGPU paths across `GBM`, `CEV` (including zero-absorbing regimes), `Heston`, jump-diffusion, `SABR`, baskets, and short rates under software Vulkan in CI, verifying pathwise median parity (`< 1e-5`), `VaR_99` parity (`< 1e-3`), and terminal distribution agreement against forward Fokker-Planck PDE density (`Kolmogorov-Smirnov < 1e-2`).
 5. discrete delta-hedging convergence checks verify that self-financing replication variance shrinks monotonically across `12 -> 52 -> 252 -> 1,008` re-hedging steps on simulated `GBM` paths.
+6. mesh calibration checks fit quotes that `QuantLib` prices from a known local volatility and quotes from a `Heston` law other than the deck's, reprice the fitted local-volatility and leverage meshes with `QuantLib` (`< 2` bps RMS), and difference the adjoint gradient centrally (`< 1e-7` of its norm).
 
 ## failure modes
 

@@ -14,6 +14,7 @@ zero-backend monochrome quantitative bench instrument pairing an interactive acc
 - probe directly on the payoff diagram, smile curve, or 3d volatility surface: hovering or tabbing over any leg, strike, or `(K, T)` grid point opens a live telemetry card (`PV`, `IV %`, `Delta`, `Gamma`, `Vega`, `Theta`, `Vanna`, `Volga`, `P(ITM)`) and highlights that leg's sensitivity trace on the scope
 - drag strike pins or barrier rails directly on the diagram to mutate only the affected deck tokens while re-solving closed-form and coarse-grid PDE frames off-thread in `< 16 ms` per frame and committing the full-resolution PDE and GPU path solve on pointer release [partial: Monte-Carlo-only legs such as arithmetic Asians and Heston knock-ins exceed `16 ms` during drag, and WebGPU path clouds redraw upon drag release]
 - simulate discrete-time delta-hedging replication error (`P&L` histogram across hedging frequencies `N = 12, 52, 252` steps and proportional transaction costs) to visualize Itô hedging variance collapsing as `dt -> 0`
+- render a fitted mesh calibration as smiles against quotes, residuals in bps per quote, and rotatable 3d local-volatility and leverage surfaces whose every quote and node is reachable by arrow keys
 
 ## interfaces
 
@@ -27,3 +28,4 @@ depends on:
 
 - round-tripping any preset or multi-leg deck through direct strike or barrier dragging preserves hand-authored deck comments and unedited parameters
 - all Monte Carlo, PDE, and `.calibrate` solves execute inside background Web Workers while surfacing explicit busy status so scope cursors and 3d surface rotation never block the UI thread
+- a mesh calibration reports its step, share of sweeps, and RMS error while it runs, yields to whichever view is opened, and stops when a newer deck is run
