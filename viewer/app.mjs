@@ -28,7 +28,7 @@ let current = 0, solving = 0, queued = null, slow = 0;
 function solve(task) { if (solving) { queued = task; return; } solving = task.id; full.postMessage({...task, view, leg}); }
 export function run() {
   clearTimeout(timer); timer = 0; current = ++job; R.pending = true; leaning = next = false; working(true); $('status').textContent = 'computing';
-  clearTimeout(slow); slow = setTimeout(() => { if (document.body.classList.contains('stale') && !dragging) $('status').textContent = 'still computing: some barriers under Heston take about ten seconds'; }, 1500);
+  clearTimeout(slow); slow = setTimeout(() => { if (document.body.classList.contains('stale') && !dragging) $('status').textContent = 'still computing: Heston barriers can take ten seconds'; }, 1500);
   document.body.classList.add('stale');    // what is on screen belongs to the deck before this one
   solve({id: current, text: deckBox.value});
 }
@@ -47,7 +47,7 @@ full.onmessage = ({data: {id, part, ...d}}) => {
   if (part === 'calibration') notice();
   render();
 };
-for (const w of [quick, full]) w.onerror = e => { working(false); if (w === full) { solving = 0; queued = null; } notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
+for (const w of [quick, full]) w.onerror = e => { clearTimeout(slow); working(false); if (w === full) { solving = 0; queued = null; } notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
 
 let spoken = 0;
 function say(text) { clearTimeout(spoken); spoken = setTimeout(() => { $('live').textContent = text; }, 250); }

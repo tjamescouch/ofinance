@@ -481,12 +481,12 @@ def upper(m: dict, x: float, wide: float) -> float:
     return math.log(math.exp(c * x) + c * wide) / c
 
 
-def level_differences(mu: np.ndarray, a: np.ndarray, h: float) -> tuple[np.ndarray, np.ndarray]:
+def level_differences(mu: np.ndarray, a: np.ndarray, h, below=None) -> tuple[np.ndarray, np.ndarray]:
     """The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S, so the
-    grid keeps the forward."""
-    g = math.exp(h)
-    two, one = 2 * a / (g - 1 / g), (mu + a) / (g - 1 / g)
-    return two / (1 - 1 / g) - one, two / (g - 1) + one
+    grid keeps the forward. `below`: the step down, where it is not h too."""
+    above, under = np.expm1(h), -np.expm1(-(h if below is None else below))    # the steps in S, over S
+    two, one = 2 * a / (above + under), (mu + a) / (above + under)
+    return two / under - one, two / above + one
 
 
 def fitted(rate: float, dt: float, th: float) -> tuple[float, float]:
@@ -663,9 +663,10 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     return out
 
 
-def in_level(x, v, x0, h) -> tuple[float, float, float]:
-    """V, dV/dS and d2V/dS2 at log S = x0, from the cubic in S through the four nodes around it: exact for a value linear in S."""
-    i = min(max(int((x0 - x[0]) / h + 1e-9) - 1, 0), len(x) - 4)
+def in_level(x, v, x0, h, first=None) -> tuple[float, float, float]:
+    """V, dV/dS and d2V/dS2 at log S = x0, from the cubic in S through the four nodes around it: exact for a value linear in S.
+    `first`: where the grid would begin if its steps were h all the way."""
+    i = min(max(int((x0 - (x[0] if first is None else first)) / h + 1e-9) - 1, 0), len(x) - 4)
     s = (x0 - x[i]) / h
     j = i + round(s)
     if abs(s - round(s)) < 1e-6 and 0 < j < len(x) - 1:    # on a node: the scheme's own differences
@@ -728,50 +729,96 @@ def fitted_split(rate: float, dt: float, damped: bool) -> tuple[float, float]:
     return -z / dt, e / slope
 
 
-def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100, unit: int = 1, rho_too: bool = True) -> dict:
+def log_moment(m: dict, T: float, p: float) -> float:
+    """log E[(S_T / S0)^p] under Heston, inf where there is no such moment: how fast the tails of log S fall off."""
+    kap, xi = m["kappa"], m["xi"]
+    b, a = kap - m["rho"] * xi * p, p * p - p
+    square = b * b - xi * xi * a
+    d = max(math.sqrt(abs(square)), 1e-9)
+    if square > 0:
+        fade = math.exp(-d * T)
+        den = (1 + b / d + (1 - b / d) * fade) / 2
+        if den <= 0:
+            return math.inf
+        slope, size = (1 - fade) / (2 * d * den), d * T / 2 + math.log(den)
+    else:
+        if d * T / 2 >= math.atan2(d, -b):
+            return math.inf
+        den = math.cos(d * T / 2) + b / d * math.sin(d * T / 2)
+        slope, size = math.sin(d * T / 2) / (d * den), math.log(den)
+    return (m["r"] - m["q"]) * p * T + a * slope * m["v0"] + kap * m["theta"] / (xi * xi) * (b * T - 2 * size)
+
+
+MISS, MISS_CHECK = 1e-3, 1e-5    # of the strike, at most, for what lies past the ends of Heston's grid; the second for `doubt`
+
+
+def reach(m: dict, T: float, miss: float) -> tuple[float, float]:
+    """How far below and above S0 and K the grid of log S must go under Heston. At its ends the price is taken to be linear in S,
+    which is wrong by at most the strike: so S, or below S0 the share of S itself, may end past them with probability `miss` at
+    most, by Chernoff's bound. The correlation makes one tail fat, and no number of standard moves is right for both."""
+    powers = [0.05 * 1.15 ** i for i in range(80)]
+    return tuple(min((log_moment(m, T, e(p)) - math.log(miss)) / p for p in powers) for e in (lambda p: 1 - p, lambda p: p))
+
+
+def heston_range(m: dict, leg: dict, miss: float) -> tuple[float, float, float, float, float]:
+    """(first, last, a, b, c): the grid is even in y from first to last. log S is y between a and b, which is three standard moves
+    past S0 and K, or a barrier. Past them the steps grow by a factor e every c or so, to get as far as `reach` with few nodes."""
+    x0, lk, side = math.log(m["S0"]), math.log(leg["K"]), leg.get("barrier", " ")[0]
+    c = math.sqrt(max(m["v0"], m["theta"]) * leg["T"]) + 0.02
+    a, b = math.log(leg["B"]) if side == "d" else min(x0, lk) - 3 * c, math.log(leg["B"]) if side == "u" else max(x0, lk) + 3 * c
+    down, up = (c * math.asinh(max(far / c - 3, 0)) for far in reach(m, leg["T"], miss))
+    return a if side == "d" else a - down, b if side == "u" else b + up, a, b, c
+
+
+def in_parts(leg: dict) -> tuple[dict, dict]:
+    """A knock-in is the first of these less the second: the option with no barrier, and the knock-out that pays the rebate less."""
+    return ({a: v for a, v in leg.items() if a not in ("B", "barrier", "rebate")},
+            {**leg, "barrier": leg["barrier"].replace("in", "out"), "rebate": 0.0, "less": leg.get("rebate", 0.0)})
+
+
+def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100, unit: int = 1, rho_too: bool = True, miss: float = MISS) -> dict:
     """Heston on (log S, v) by Hundsdorfer-Verwer splitting, damped at the start by fully implicit half-steps.
 
     v0 lies on a node whose number is a multiple of unit. Rho is a formula in Delta where there is one, and else the derivative
     of the scheme itself; that does not settle for an American option, which is solved again at two rates beside r."""
     if leg.get("barrier", "").endswith("in"):
-        plain = {a: v for a, v in leg.items() if a not in ("B", "barrier", "rebate")}
-        van = pde2d(m, plain, nx, nv, nt, unit, rho_too)
-        out = pde2d(m, {**leg, "barrier": leg["barrier"].replace("in", "out"), "rebate": 0.0, "less": leg.get("rebate", 0.0)}, nx, nv, nt, unit, rho_too)
+        van, out = (pde2d(m, part, nx, nv, nt, unit, rho_too, miss) for part in in_parts(leg))
         return {n: van[n] - out[n] for n in van if n in out}
     r, q, S0, v0, T, K = m["r"], m["q"], m["S0"], m["v0"], leg["T"], leg["K"]
     kap, the, xi, rho = m["kappa"], m["theta"], m["xi"], m["rho"]
     x0, vbar = math.log(S0), max(v0, the)
-    wide = 5 * math.sqrt(vbar * T) + 1.5 * xi * T * math.sqrt(vbar) + 0.1
-    lo, hi = min(x0, math.log(K)) - wide, max(x0, math.log(K)) + wide
-    up_b = down_b = False
-    if "B" in leg:
-        up_b, down_b = leg["barrier"][0] == "u", leg["barrier"][0] == "d"
-        lo, hi = (lo, math.log(leg["B"])) if up_b else (math.log(leg["B"]), hi)
+    lo, hi, a, b, c = heston_range(m, leg, miss)
+    up_b, down_b = (leg.get("barrier", " ")[0] == side for side in "ud")
     h = (hi - lo) / nx
     if not (up_b or down_b):
         lo += x0 - (lo + round((x0 - lo) / h) * h)
-    x = lo + h * np.arange(nx + 1)
+    y = lo + h * np.arange(nx + 1)
+    past = np.maximum(np.maximum(a - y, y - b), 0) / c
+    x = np.where(y < a, a - c * np.sinh(past), np.where(y > b, b + c * np.sinh(past), y))
+    steps = np.where((y[:-1] > a - 1e-9) & (y[1:] < b + 1e-9), h, np.diff(x))[:, None]
+    hd, hu = steps[:-1], steps[1:]    # below and above each inner node
+    g_lo, g_hi = (float(np.expm1(hu[i, 0]) / -np.expm1(-hd[i, 0])) for i in (0, -1))    # the steps in S on either side of the last inner nodes, one over the other
     vmax = vbar + 9 * xi * math.sqrt(vbar * min(T, 1 / kap)) + 4 * xi * xi * min(T, 1 / kap)
     c = v0 / 2
     z = np.linspace(0, math.asinh(vmax / c), nv + 1)
     j0 = max(1, round(math.asinh(v0 / c) / z[unit])) * unit
     v = c * np.sinh(z * math.asinh(v0 / c) / z[j0])    # v0 on a node
-    S, g, reb = np.exp(x), math.exp(h), leg.get("rebate", 0.0)
+    S, reb = np.exp(x), leg.get("rebate", 0.0)
     # x direction, which has all the drift and discounting: every v has its own coefficients
     o = k.logx_gbm(1.0, r, q, np.sqrt(np.maximum(v, 1e-14)))
     ones = np.ones((nx - 1, 1))
 
     def along(mu, a, r, reb):
-        down, up = level_differences(mu, a, h)
+        down, up = level_differences(mu, a, hu, hd)
         l, d, u, b = down * ones, (-down - up - r) * ones, up * ones, np.zeros((nx - 1, nv + 1))
         if up_b:
             b[-1] = u[-1] * reb
         else:
-            d[-1] += u[-1] * (1 + g); l[-1] -= u[-1] * g
+            d[-1] += u[-1] * (1 + g_hi); l[-1] -= u[-1] * g_hi
         if down_b:
             b[0] = l[0] * reb
         else:
-            d[0] += l[0] * (1 + 1 / g); u[0] -= l[0] / g
+            d[0] += l[0] * (1 + 1 / g_lo); u[0] -= l[0] / g_lo
         l[0] = u[-1] = 0
         return l, d, u, b
     # v direction
@@ -779,25 +826,24 @@ def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100, unit: 
     hm, hp = np.diff(v, prepend=np.nan), np.diff(v, append=np.nan)
     dl, dd, du = -hp / (hm * (hm + hp)), (hp - hm) / (hm * hp), hm / (hp * (hm + hp))
     l2 = 2 * av / (hm * (hm + hp)) + mv * dl
-    d2 = -2 * av / (hm * hp) + mv * dd
     u2 = 2 * av / (hp * (hm + hp)) + mv * du
     back = np.nonzero((l2 < 0) & (v > the))[0]    # upwind where the drift outruns the noise
     l2[back] = 2 * av[back] / (hm[back] * (hm[back] + hp[back])) - mv[back] / hm[back]
-    d2[back] = -2 * av[back] / (hm[back] * hp[back]) + mv[back] / hm[back]
     u2[back] = 2 * av[back] / (hp[back] * (hm[back] + hp[back]))
-    l2[0], d2[0], u2[0] = 0, -mv[0] / hp[0], mv[0] / hp[0]
-    l2[-1], d2[-1], u2[-1] = -mv[-1] / hm[-1], mv[-1] / hm[-1], 0
+    l2[0], u2[0] = 0, mv[0] / hp[0]
+    l2[-1], u2[-1] = -mv[-1] / hm[-1], 0
+    d2 = -l2 - u2    # to the last bit: what is constant in v must stay so
     l2, d2, u2 = (w[:, None] for w in (l2, d2, u2))
     cr = rho * xi * v[1:-1]
 
     def full(V, reb):
-        top = np.full((1, nv + 1), reb) if up_b else V[-1:] * (1 + g) - V[-2:-1] * g
-        bot = np.full((1, nv + 1), reb) if down_b else V[:1] * (1 + 1 / g) - V[1:2] / g
+        top = np.full((1, nv + 1), reb) if up_b else V[-1:] * (1 + g_hi) - V[-2:-1] * g_hi
+        bot = np.full((1, nv + 1), reb) if down_b else V[:1] * (1 + 1 / g_lo) - V[1:2] / g_lo
         return np.vstack([bot, V, top])
 
     def F0(V, reb):
         W = full(V, reb)
-        Vx = (W[2:] - W[:-2]) / (2 * h)
+        Vx = (W[2:] - W[:-2]) / (hd + hu)
         out = np.zeros_like(V)
         out[:, 1:-1] = cr * (dl[1:-1] * Vx[:, :-2] + dd[1:-1] * Vx[:, 1:-1] + du[1:-1] * Vx[:, 2:])
         return out
@@ -871,18 +917,18 @@ def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100, unit: 
             dV = np.where(V < intr, 0.0, dV)
             V = np.maximum(V, intr)
     W = full(V, reb)
-    p, d1, d2_ = in_level(x, W[:, j0], x0, h)
-    out = {"PV": p, "Delta": d1, "Gamma": d2_, "Vega": 2 * math.sqrt(v0) * in_level(x, dl[j0] * W[:, j0 - 1] + dd[j0] * W[:, j0] + du[j0] * W[:, j0 + 1], x0, h)[0]}
+    p, d1, d2_ = in_level(x, W[:, j0], x0, h, lo)
+    out = {"PV": p, "Delta": d1, "Gamma": d2_, "Vega": 2 * math.sqrt(v0) * in_level(x, dl[j0] * W[:, j0 - 1] + dd[j0] * W[:, j0] + du[j0] * W[:, j0 + 1], x0, h, lo)[0]}
     if formula:
         out["Rho"] = T * (S0 * d1 - p)
     elif slopes:
-        out["Rho"] = in_level(x, full(dV, 0.0)[:, j0], x0, h)[0]
+        out["Rho"] = in_level(x, full(dV, 0.0)[:, j0], x0, h, lo)[0]
     elif rho_too:
-        up, dn = (pde2d({**m, "r": r + e}, leg, nx, nv, nt, unit, False)["PV"] for e in (1e-3, -1e-3))
+        up, dn = (pde2d({**m, "r": r + e}, leg, nx, nv, nt, unit, False, miss)["PV"] for e in (1e-3, -1e-3))
         out["Rho"] = (up - dn) / 2e-3
     # Theta = -(L V - r V), with the generator read off the grid in v at v0 and off the cubic in S
     across = F0(V, reb)[:, j0] + F2(V)[:, j0]
-    out["Theta"] = -float(in_level(x[1:nx], across, x0, h)[0] + v0 / 2 * S0 * S0 * d2_ + (r - q) * S0 * d1 - r * p)
+    out["Theta"] = -float(in_level(x[1:nx], across, x0, h, lo + h)[0] + v0 / 2 * S0 * S0 * d2_ + (r - q) * S0 * d1 - r * p)
     if ex == "american" and phi_of(leg) * (S0 - K) >= p - 1e-10:
         out["Theta"] = 0.0
     return out
@@ -970,12 +1016,29 @@ def heston_grid(m: dict, leg: dict) -> tuple[int, int, int]:
     return (880, 240, 300) if jump and (m["rho"] < 0 if leg["barrier"][0] == "u" else m["rho"] > 0) else (440, 80, 100)
 
 
+def heston_pde(m: dict, leg: dict, check: bool = False) -> dict:
+    """On two grids. In a knock-in the option with no barrier comes from Fourier's integral, where that gives every Greek.
+    `check`: the price alone, from half the grid laid over a wider range, to compare with."""
+    grid, solved = heston_grid(m, leg), leg
+    inside = leg.get("barrier", "").endswith("in") and leg["ex"] == "european" and leg["kind"] in ("call", "put")
+    if inside:
+        plain, solved = in_parts(leg)
+    if check:
+        (lo, hi), (low, high) = (heston_range(m, solved, miss)[:2] for miss in (MISS, MISS_CHECK))
+        grid = math.ceil(grid[0] / 2 * (high - low) / (hi - lo)), grid[1] // 2, grid[2] // 2
+    out = two_grids(lambda *g: pde2d(m, solved, *g, not check, MISS_CHECK if check else MISS), *grid)
+    if not inside:
+        return out
+    van = fourier(m, plain)
+    return {n: van[n] - out[n] for n in out}
+
+
 def doubt(m: dict, leg: dict, pv: float) -> str | None:
-    """What to say where the finer grid is not fine enough either. Halving it moves the price: in 28 decks solved on a grid finer still,
-    by more than 1.8e-3 wherever the price was off by more than 1e-3, and in one where it was off by 0.96e-3."""
+    """What to say where the finer grid is not fine enough either, or does not go far enough: a coarser and wider one moves the price.
+    In 31 decks solved on a much finer grid, it moved by more than 1.8e-3 in all 10 that were off by more than 1e-3, and in 5 that were not."""
     if m["kind"] != "heston" or heston_grid(m, leg)[0] == 440:
         return None
-    moved = abs(two_grids(lambda *grid: pde2d(m, leg, *grid), *(n // 2 for n in heston_grid(m, leg)))["PV"] - pv)
+    moved = abs(heston_pde(m, leg, True)["PV"] - pv)
     return (f"{leg['name']}: the PDE price may be off by about {moved:.1g}, more than the usual 0.001: the variance is low and volatile, and "
             "the value jumps at the barrier. The limits checked there are 0.003 over one year and 0.01 over three") if moved > 1.8e-3 else None
 
@@ -989,7 +1052,7 @@ def pde(deck_or_model: dict, leg: dict, opts: dict | None = None) -> dict | None
     if m["kind"] in ("gbm", "cev", "merton", "kou"):
         return two_grids(lambda nx, nt, _: pde1d(m, leg, nx, nt), int(o["nx"]), int(o["nt"]))
     if m["kind"] == "heston" and leg["kind"] != "forward":
-        return two_grids(lambda *grid: pde2d(m, leg, *grid), *heston_grid(m, leg))
+        return heston_pde(m, leg)
     return None
 
 

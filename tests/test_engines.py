@@ -86,7 +86,7 @@ HARD = ".model heston S0=100 r=0.03 q=0.01 v0=0.02 kappa=1 theta=0.03 xi=0.9 rho
 
 # The errors, from grids up to four times as fine as the shipped one, extrapolated: 2.4e-3, 5.1e-3, 2.5e-3; then 3.0e-4, 9e-5 and none that is known
 @pytest.mark.parametrize("text, about", [
-    (HARD + "A 1 call K=100 T=1 barrier=up-out B=115", "0.003"), (HARD + "A 1 call K=100 T=3 barrier=up-out B=130", "0.009"),
+    (HARD + "A 1 call K=100 T=1 barrier=up-out B=115", "0.003"), (HARD + "A 1 call K=100 T=3 barrier=up-out B=130", "0.008"),
     (HARD.replace("-0.7", "0.7") + "A 1 call K=80 T=1 barrier=down-out B=90", "0.003"),
     (MODELS["heston"] + "A 1 call K=100 T=1 barrier=up-out B=115", None), (MODELS["heston"].replace("xi=0.5", "xi=0.9") + "A 1 call K=100 T=1 barrier=up-out B=115", None),
     (GBM + "A 1 call K=100 T=1 barrier=up-out B=115", None)])
@@ -96,6 +96,49 @@ def test_a_heston_barrier_price_beyond_its_limit_is_a_notice(text, about):
         said = [n for n in said if "Feller" not in n]
         assert len(said) == (about is not None)
         assert about is None or f"A: the PDE price may be off by about {about}," in said[0]
+
+
+FAT = ".model heston S0=100 r=0.03 q=0.01 v0=0.02 kappa=0.5 theta=0.03 xi=1.2 rho=0.6\n"    # log S has a fat upper tail
+
+
+# From this scheme on 1760 even steps to the old range and as many more as reach 3 times as far, 360 in v and 450 in time; a sparse-LU
+# solver of the reviewer's gives 1.8242, 27.2882 and 3.4804. On a range of so many standard moves they were 2.8e-2, 5.4e-3 and 2.8e-3 off
+@pytest.mark.parametrize("text, pv", [
+    (FAT + "A 1 call K=75 T=3 barrier=down-in B=85", 1.82639), (FAT + "A 1 call K=75 T=3 barrier=down-out B=85", 27.28596),
+    (".model heston S0=100 r=0.05 q=0 v0=0.03 kappa=1.2 theta=0.03 xi=1 rho=0.6\nA 1 call K=75 T=2 barrier=down-in B=85 rebate=2", 3.48091)])
+def test_the_heston_grid_reaches_as_far_as_its_fat_tail(text, pv):
+    text += "\n.mc paths=512 steps=4"
+    here, there = book(text), js.run({"x": {"do": "price", "deck": text}})["x"]
+    for r in (here, there):
+        assert r["legs"]["A"]["pde"]["PV"] == pytest.approx(pv, abs=1e-3)
+        assert not [n for n in r["notices"] if "Feller" not in n]
+    assert there["legs"]["A"]["pde"]["PV"] == pytest.approx(here["legs"]["A"]["pde"]["PV"], abs=1e-11)
+
+
+def test_the_notice_sees_a_heston_grid_that_ends_too_soon(monkeypatch):
+    """With a price from a grid that ends five standard moves out, the check must speak, by at least most of the error."""
+    deck = f.parse(FAT + "A 1 call K=75 T=3 barrier=down-out B=85")
+    m, g = deck["model"], deck["legs"][0]
+    monkeypatch.setattr(f, "MISS", 0.3)
+    pv = f.heston_pde(m, g)["PV"]
+    assert abs(pv - 27.28596) > 5e-3
+    said = f.doubt(m, g, pv)
+    assert said and float(said.split("off by about ")[1].split(",")[0]) > 0.8 * abs(pv - 27.28596)
+
+
+@pytest.mark.parametrize("rho, T", [(-0.7, 1.0), (0.6, 3.0)])
+def test_heston_moments_against_the_fourier_transform(rho, T):
+    """E[S^p] at p = 0 and 1 is known; between them it is an integral of option prices over strikes, and past an explosion there is none."""
+    m = f.parse(MODELS["heston"].replace("rho=-0.7", f"rho={rho}") + "A 1 call K=100 T=1")["model"]
+    assert f.log_moment(m, T, 0) == pytest.approx(0, abs=1e-14) and f.log_moment(m, T, 1) == pytest.approx((m["r"] - m["q"]) * T, abs=1e-14)
+    x = np.linspace(-12, 12, 1201)    # log K/S0. E[S^2] = 2 int C dK and E[S^p] = F^p + p (p - 1) int K^(p-2) (the option out of the money) dK
+    F = m["S0"] * math.exp((m["r"] - m["q"]) * T)
+    for p in (0.5, 1.5):
+        K = F * np.exp(x)
+        out = [max(f.closed(m, {"kind": "call" if z > 0 else "put", "K": float(a), "T": T, "ex": "european"})["PV"], 0) * math.exp(m["r"] * T) for z, a in zip(x, K)]
+        want = F ** p + p * (p - 1) * np.trapezoid(np.array(out) * K ** (p - 1), x)
+        assert m["S0"] ** p * math.exp(f.log_moment(m, T, p)) == pytest.approx(want, rel=1e-4)
+    assert f.log_moment(m, 50.0, 40.0) == math.inf
 
 
 @pytest.mark.parametrize("dates", [12, 25, 50])

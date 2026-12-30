@@ -202,9 +202,10 @@ export function at(x, v, x0, h, d) {
 }
 
 // V, dV/dS and d2V/dS2 at log S = x0, from the cubic in S through the four nodes around it: exact for a value linear in S.
-function inLevel(x, v, x0, h) {
-  const i = min(max(Math.trunc((x0 - x[0]) / h + 1e-9) - 1, 0), x.length - 4), s = (x0 - x[i]) / h, j = i + Math.round(s), S = exp(x0);
-  if (abs(s - Math.round(s)) < 1e-6 && j > 0 && j < x.length - 1) {    // on a node: the scheme's own differences
+// `node`: where x0 is among the nodes, if they are not h apart all the way.
+function inLevel(x, v, x0, h, node = (x0 - x[0]) / h) {
+  const i = min(max(Math.trunc(node + 1e-9) - 1, 0), x.length - 4), s = (x0 - x[i]) / h, j = i + Math.round(s), S = exp(x0);
+  if (abs(s - Math.round(s)) < 1e-6 && j > 0 && j < x.length - 1 && abs(x[j + 1] - x[j - 1] - 2 * h) < 1e-9) {    // on a node: the scheme's own differences
     const g = exp(h), up = v[j + 1] - v[j], dn = v[j] - v[j - 1], hu = S * (g - 1), hd = S * (1 - 1 / g);
     return [v[j], (up * hd / hu + dn * hu / hd) / (hu + hd), 2 * (up / hu - dn / hd) / (hu + hd)];
   }
@@ -229,9 +230,10 @@ const nearZero = (m, T) => { const nu = 0.5 / (1 - m.beta); return min(0, lgamma
 const upper = (m, x, wide) => { const c = 1 - m.beta; return log(exp(c * x) + c * wide) / c; };
 // The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S, so the grid
 // keeps the forward.
-function levelDifferences(mu, a, h) {
-  const g = exp(h), two = 2 * a / (g - 1 / g), one = (mu + a) / (g - 1 / g);
-  return [two / (1 - 1 / g) - one, two / (g - 1) + one];
+const inS = (h, below = h) => [Math.expm1(h), -Math.expm1(-below)];    // steps of h up and `below` down in log S, as steps in S over S
+function levelDifferences(mu, a, h, [above, under] = inS(h)) {
+  const two = 2 * a / (above + under), one = (mu + a) / (above + under);
+  return [two / under - one, two / above + one];
 }
 
 // The rate at which one step of the theta scheme shrinks by exactly e^(-rate dt), and its slope in rate.
@@ -372,63 +374,107 @@ function fittedSplit(rate, dt, damped) {
   return [-z / dt, e / slope];
 }
 
+// log E[(S_T / S0)^p] under Heston, infinite where there is no such moment: how fast the tails of log S fall off.
+function logMoment({r, q, v0, kappa, theta, xi, rho}, T, p) {
+  const b = kappa - rho * xi * p, a = p * p - p, square = b * b - xi * xi * a, d = max(sqrt(abs(square)), 1e-9); let slope, size;
+  if (square > 0) {
+    const fade = exp(-d * T), den = (1 + b / d + (1 - b / d) * fade) / 2; if (den <= 0) return Infinity;
+    slope = (1 - fade) / (2 * d * den); size = d * T / 2 + log(den);
+  } else {
+    if (d * T / 2 >= Math.atan2(d, -b)) return Infinity;
+    const den = Math.cos(d * T / 2) + b / d * Math.sin(d * T / 2); slope = Math.sin(d * T / 2) / (d * den); size = log(den);
+  }
+  return (r - q) * p * T + a * slope * v0 + kappa * theta / (xi * xi) * (b * T - 2 * size);
+}
+
+const MISS = 1e-3, MISS_CHECK = 1e-5;    // of the strike, at most, for what lies past the ends of Heston's grid; the second for `doubt`
+// How far below and above S0 and K the grid of log S must go under Heston. At its ends the price is taken to be linear in S, which
+// is wrong by at most the strike: so S, or below S0 the share of S itself, may end past them with probability `miss` at most, by
+// Chernoff's bound. The correlation makes one tail fat, and no number of standard moves is right for both.
+function reach(m, T, miss) {
+  const powers = Array.from({length: 80}, (_, i) => 0.05 * 1.15 ** i);
+  return [p => 1 - p, p => p].map(e => min(...powers.map(p => (logMoment(m, T, e(p)) - log(miss)) / p)));
+}
+// [first, last, a, b, c]: the grid is even in y from first to last. log S is y between a and b, which is three standard moves past S0
+// and K, or a barrier. Past them the steps grow by a factor e every c or so, to get as far as `reach` with few nodes.
+function hestonRange(m, leg, miss) {
+  const x0 = log(m.S0), lk = log(leg.K), side = leg.barrier?.[0], c = sqrt(max(m.v0, m.theta) * leg.T) + 0.02;
+  const a = side === 'd' ? log(leg.B) : min(x0, lk) - 3 * c, b = side === 'u' ? log(leg.B) : max(x0, lk) + 3 * c;
+  const [down, up] = reach(m, leg.T, miss).map(far => c * Math.asinh(max(far / c - 3, 0)));
+  return [side === 'd' ? a : a - down, side === 'u' ? b : b + up, a, b, c];
+}
+// A knock-in is the first of these less the second: the option with no barrier, and the knock-out that pays the rebate less.
+function inParts(leg) {
+  const {B, barrier, rebate = 0, ...plain} = leg;
+  return [plain, {...leg, barrier: barrier.replace('in', 'out'), rebate: 0, less: rebate}];
+}
+
 // v0 lies on a node whose number is a multiple of unit. Rho is a formula in Delta where there is one, and else the derivative of
 // the scheme itself; that does not settle for an American option, which is solved again at two rates beside r.
-export function pde2d(m, leg, nx = 440, nv = 80, nt = 100, unit = 1, rhoToo = true) {
+export function pde2d(m, leg, nx = 440, nv = 80, nt = 100, unit = 1, rhoToo = true, miss = MISS) {
   if (leg.barrier?.endsWith('in')) {
-    const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
-    const van = pde2d(m, plain, nx, nv, nt, unit, rhoToo), out = pde2d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nv, nt, unit, rhoToo);
+    const [van, out] = inParts(leg).map(part => pde2d(m, part, nx, nv, nt, unit, rhoToo, miss));
     return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega', 'Theta', ...(rhoToo ? ['Rho'] : [])]);
   }
   const {r, q, S0, v0, kappa, theta, xi, rho} = m, {T, K} = leg, x0 = log(S0), vbar = max(v0, theta), M = nv + 1, N = nx - 1, phi = phiOf(leg);
-  const wide = 5 * sqrt(vbar * T) + 1.5 * xi * T * sqrt(vbar) + 0.1, upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', reb = leg.rebate ?? 0;
-  let lo = dnB ? log(leg.B) : min(x0, log(K)) - wide; const hi = upB ? log(leg.B) : max(x0, log(K)) + wide, h = (hi - lo) / nx, g = exp(h);
+  const upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', reb = leg.rebate ?? 0;
+  let [lo, hi, a, b, wide] = hestonRange(m, leg, miss); const h = (hi - lo) / nx;
   if (!upB && !dnB) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
-  const x = Float64Array.from({length: nx + 1}, (_, i) => lo + h * i), tm = min(T, 1 / kappa);
+  const place = y => y < a ? a - wide * Math.sinh((a - y) / wide) : y > b ? b + wide * Math.sinh((y - b) / wide) : y;
+  const index = x => ((x < a ? a - wide * Math.asinh((a - x) / wide) : x > b ? b + wide * Math.asinh((x - b) / wide) : x) - lo) / h;    // which node log S = x is, or between which
+  const x = Float64Array.from({length: nx + 1}, (_, i) => place(lo + h * i)), tm = min(T, 1 / kappa), even = i => lo + h * i > a - 1e-9 && lo + h * (i + 1) < b + 1e-9;
+  const steps = Float64Array.from({length: nx}, (_, i) => even(i) ? h : x[i + 1] - x[i]), gLo = Math.expm1(steps[1]) / -Math.expm1(-steps[0]), gHi = Math.expm1(steps[nx - 1]) / -Math.expm1(-steps[nx - 2]);    // gLo, gHi: the steps in S on either side of the last inner nodes, one over the other
+  const own = [0], row = Int32Array.from({length: N}, (_, i) => even(i) && even(i + 1) ? 0 : own.push(i) * M - M);    // where each inner node's coefficients are: where the steps are even, all share the first
   const vmax = vbar + 9 * xi * sqrt(vbar * tm) + 4 * xi * xi * tm, c = v0 / 2, zm = Math.asinh(vmax / c), z0 = Math.asinh(v0 / c), j0 = max(1, Math.round(z0 / (unit * zm / nv))) * unit;
   const v = Float64Array.from({length: M}, (_, j) => c * Math.sinh(zm * j / nv * z0 / (zm * j0 / nv)));
   const l2 = zeros(M), d2 = zeros(M), u2 = zeros(M), dl = zeros(M), dd = zeros(M), du = zeros(M);
   for (let j = 0; j < M; j++) {
     const [mv, av] = k.var_gen(v[j], kappa, theta, xi), hm = v[j] - v[j - 1], hp = v[j + 1] - v[j];
-    if (j === 0) { d2[j] = -mv / hp; u2[j] = mv / hp; } else if (j === nv) { l2[j] = -mv / hm; d2[j] = mv / hm; } else {
+    if (j === 0) u2[j] = mv / hp; else if (j === nv) l2[j] = -mv / hm; else {
       dl[j] = -hp / (hm * (hm + hp)); dd[j] = (hp - hm) / (hm * hp); du[j] = hm / (hp * (hm + hp));
-      l2[j] = 2 * av / (hm * (hm + hp)) + mv * dl[j]; d2[j] = -2 * av / (hm * hp) + mv * dd[j]; u2[j] = 2 * av / (hp * (hm + hp)) + mv * du[j];
-      if (l2[j] < 0 && v[j] > theta) { l2[j] = 2 * av / (hm * (hm + hp)) - mv / hm; d2[j] = -2 * av / (hm * hp) + mv / hm; u2[j] = 2 * av / (hp * (hm + hp)); }
+      l2[j] = 2 * av / (hm * (hm + hp)) + mv * dl[j]; u2[j] = 2 * av / (hp * (hm + hp)) + mv * du[j];
+      if (l2[j] < 0 && v[j] > theta) { l2[j] = 2 * av / (hm * (hm + hp)) - mv / hm; u2[j] = 2 * av / (hp * (hm + hp)); }
     }
+    d2[j] = -l2[j] - u2[j];    // to the last bit: what is constant in v must stay so
   }
   const law = Array.from(v, a => k.logx_gbm(1, r, q, sqrt(max(a, 1e-14))));
   // Along x, which has all the drift and discounting: every v has its own [below, at, above], fitted to a step of dt. And its slope in r.
+  const over = own.map((i, e) => e ? inS(steps[i + 1], steps[i]) : inS(h)), still = {l: zeros(M * own.length), u: zeros(M * own.length)};    // still: before the rates are fitted
+  for (let e = 0, p = 0; e < own.length; e++) for (let j = 0; j < M; j++, p++) [still.l[p], still.u[p]] = levelDifferences(law[j][0], law[j][3], h, over[e]);
   const operators = (dt, damped) => {
-    const [rs, slope] = fittedSplit(r, dt, damped), [qs] = fittedSplit(q, dt, damped), op = {l: zeros(M), d: zeros(M), u: zeros(M)}, up = {l: zeros(M), d: zeros(M), u: zeros(M)};
-    const set = (o, j, mu, a, r) => { const [down, rise] = levelDifferences(mu, a, h); o.l[j] = down; o.d[j] = -down - rise - r; o.u[j] = rise; };
-    for (let j = 0; j < M; j++) { const [mu, , , a] = law[j]; set(op, j, mu + (rs - r) - (qs - q), a, rs); set(up, j, slope, 0, slope); }
+    const [rs, slope] = fittedSplit(r, dt, damped), [qs] = fittedSplit(q, dt, damped), [op, up] = [0, 1].map(() => ({l: zeros(M * own.length), d: zeros(M * own.length), u: zeros(M * own.length)}));
+    const tilt = (rs - r) - (qs - q);
+    for (let e = 0, p = 0; e < own.length; e++) for (let j = 0, one = 1 / (over[e][0] + over[e][1]); j < M; j++, p++) {
+      const down = still.l[p] - tilt * one, rise = still.u[p] + tilt * one; op.l[p] = down; op.d[p] = -down - rise - rs; op.u[p] = rise;
+      up.l[p] = -slope * one; up.d[p] = -slope; up.u[p] = slope * one;
+    }
     return [op, up];
   };
   const size = N * M, P = zeros(size + 2 * M);    // V with a row past each end: linear in S there, or `end` at a barrier
   const pad = (V, end) => {
     P.set(V, M);
-    for (let j = 0, e = size + M; j < M; j++) { P[j] = dnB ? end : V[j] * (1 + 1 / g) - V[M + j] / g; P[e + j] = upB ? end : V[size - M + j] * (1 + g) - V[size - 2 * M + j] * g; }
+    for (let j = 0, e = size + M; j < M; j++) { P[j] = dnB ? end : V[j] * (1 + 1 / gLo) - V[M + j] / gLo; P[e + j] = upB ? end : V[size - M + j] * (1 + gHi) - V[size - 2 * M + j] * gHi; }
     return P;
   };
   const mixed = v.map(a => rho * xi * a);
   const split = (V, end, op, [f0, f1, f2]) => {    // the mixed derivative, the x part and the v part of the generator
     pad(V, end);
-    for (let i = 0; i < N; i++) for (let j = 0, p = i * M; j < M; j++, p++) {
+    for (let i = 0; i < N; i++) for (let j = 0, p = i * M, c = row[i], two = steps[i] + steps[i + 1]; j < M; j++, p++, c++) {
       const at0 = P[p + M], dn = P[p], up = P[p + 2 * M];
-      f0[p] = j && j < nv ? mixed[j] * (dl[j] * ((P[p + 2 * M - 1] - P[p - 1]) / (2 * h)) + dd[j] * ((up - dn) / (2 * h)) + du[j] * ((P[p + 2 * M + 1] - P[p + 1]) / (2 * h))) : 0;
-      f1[p] = op.d[j] * at0 + op.l[j] * dn + op.u[j] * up;
+      f0[p] = j && j < nv ? mixed[j] * (dl[j] * ((P[p + 2 * M - 1] - P[p - 1]) / two) + dd[j] * ((up - dn) / two) + du[j] * ((P[p + 2 * M + 1] - P[p + 1]) / two)) : 0;
+      f1[p] = op.d[c] * at0 + op.l[c] * dn + op.u[c] * up;
       f2[p] = d2[j] * at0 + (j ? l2[j] * P[p + M - 1] : 0) + (j < nv ? u2[j] * P[p + M + 1] : 0);
     }
   };
-  const alongX = (V, end, op, out) => { pad(V, end); for (let i = 0; i < N; i++) for (let j = 0, p = i * M; j < M; j++, p++) out[p] = op.d[j] * P[p + M] + op.l[j] * P[p] + op.u[j] * P[p + 2 * M]; return out; };
+  const alongX = (V, end, op, out) => { pad(V, end); for (let i = 0; i < N; i++) for (let j = 0, p = i * M, c = row[i]; j < M; j++, p++, c++) out[p] = op.d[c] * P[p + M] + op.l[c] * P[p] + op.u[c] * P[p + 2 * M]; return out; };
   const cp = zeros(size), c2 = zeros(M), wd = zeros(M), e1 = zeros(M);
   const solve1 = (R, w, op, end) => {    // along x, every v at once, in place
     for (let i = 0; i < N; i++) {
       const first = i === 0, last = i === N - 1;
-      for (let j = 0, p = i * M; j < M; j++, p++) {
-        let l = -w * op.l[j], d = 1 - w * op.d[j], u = -w * op.u[j], b = R[p];
-        if (last) { if (upB) b -= u * end; else { d += u * (1 + g); l -= u * g; } u = 0; }
-        if (first) { if (dnB) b -= l * end; else { d += l * (1 + 1 / g); u -= l / g; } R[p] = b / d; } else { d -= l * cp[p - M]; R[p] = (b - l * R[p - M]) / d; }
+      for (let j = 0, p = i * M, c = row[i]; j < M; j++, p++, c++) {
+        let l = -w * op.l[c], d = 1 - w * op.d[c], u = -w * op.u[c], b = R[p];
+        if (last) { if (upB) b -= u * end; else { d += u * (1 + gHi); l -= u * gHi; } u = 0; }
+        if (first) { if (dnB) b -= l * end; else { d += l * (1 + 1 / gLo); u -= l / gLo; } R[p] = b / d; } else { d -= l * cp[p - M]; R[p] = (b - l * R[p - M]) / d; }
         cp[p] = u / d;
       }
     }
@@ -488,12 +534,12 @@ export function pde2d(m, leg, nx = 440, nv = 80, nt = 100, unit = 1, rhoToo = tr
   }
   const [op] = operators(1, true), across = zeros(N), column = (W, e) => Float64Array.from({length: nx + 1}, (_, i) => W[i * M + j0 + e]);
   split(V, reb, op, f); for (let i = 0; i < N; i++) across[i] = f0[i * M + j0] + f2[i * M + j0];
-  const row = [-1, 0, 1].map(e => column(P, e)), inner = x.subarray(1, nx), slope = slopes ? column(pad(dV, 0), 0) : null, inV = row[1].map((a, i) => dl[j0] * row[0][i] + dd[j0] * a + du[j0] * row[2][i]);
-  const beside = american && rhoToo ? [1e-3, -1e-3].map(e => pde2d({...m, r: r + e}, leg, nx, nv, nt, unit, false).read) : null;
+  const around = [-1, 0, 1].map(e => column(P, e)), inner = x.subarray(1, nx), slope = slopes ? column(pad(dV, 0), 0) : null, inV = around[1].map((a, i) => dl[j0] * around[0][i] + dd[j0] * a + du[j0] * around[2][i]);
+  const beside = american && rhoToo ? [1e-3, -1e-3].map(e => pde2d({...m, r: r + e}, leg, nx, nv, nt, unit, false, miss).read) : null;
   const read = s => {
-    const y = log(s), [PV, Delta, Gamma] = inLevel(x, row[1], y, h), o = {PV, Delta, Gamma, Vega: 2 * sqrt(v0) * inLevel(x, inV, y, h)[0]};
-    if (formula) o.Rho = T * (s * Delta - PV); else if (slope) o.Rho = inLevel(x, slope, y, h)[0]; else if (beside) o.Rho = (beside[0](s).PV - beside[1](s).PV) / 2e-3;
-    o.Theta = american && phi * (s - K) >= PV - 1e-10 ? 0 : -(inLevel(inner, across, y, h)[0] + v0 / 2 * s * s * Gamma + (r - q) * s * Delta - r * PV);
+    const y = log(s), node = index(y), [PV, Delta, Gamma] = inLevel(x, around[1], y, h, node), o = {PV, Delta, Gamma, Vega: 2 * sqrt(v0) * inLevel(x, inV, y, h, node)[0]};
+    if (formula) o.Rho = T * (s * Delta - PV); else if (slope) o.Rho = inLevel(x, slope, y, h, node)[0]; else if (beside) o.Rho = (beside[0](s).PV - beside[1](s).PV) / 2e-3;
+    o.Theta = american && phi * (s - K) >= PV - 1e-10 ? 0 : -(inLevel(inner, across, y, h, node - 1)[0] + v0 / 2 * s * s * Gamma + (r - q) * s * Delta - r * PV);
     return o;
   };
   return {...read(S0), read};
@@ -557,11 +603,21 @@ function hestonGrid(m, g) {
   return jump && (g.barrier[0] === 'u' ? m.rho < 0 : m.rho > 0) ? [880, 240, 300] : [440, 80, 100];
 }
 
-// What to say where the finer grid is not fine enough either. Halving it moves the price: in 28 decks solved on a grid finer still,
-// by more than 1.8e-3 wherever the price was off by more than 1e-3, and in one where it was off by 0.96e-3.
+// On two grids. In a knock-in the option with no barrier comes from Fourier's integral, where that gives every Greek.
+// `check`: the price alone, from half the grid laid over a wider range, to compare with.
+function hestonPde(m, g, check = false) {
+  const inside = g.barrier?.endsWith('in') && g.ex === 'european' && (g.kind === 'call' || g.kind === 'put'), [plain, solved] = inside ? inParts(g) : [null, g];
+  let grid = hestonGrid(m, g);
+  if (check) { const [lo, hi] = hestonRange(m, solved, MISS), [low, high] = hestonRange(m, solved, MISS_CHECK); grid = [Math.ceil(grid[0] / 2 * (high - low) / (hi - lo)), grid[1] / 2, grid[2] / 2]; }
+  const out = twoGrids((...a) => pde2d(m, solved, ...a, !check, check ? MISS_CHECK : MISS), ...grid);
+  return inside ? less(fourier(m, plain), out, Object.keys(out).filter(n => n !== 'read')) : out;
+}
+
+// What to say where the finer grid is not fine enough either, or does not go far enough: a coarser and wider one moves the price.
+// In 31 decks solved on a much finer grid, it moved by more than 1.8e-3 in all 10 that were off by more than 1e-3, and in 5 that were not.
 function doubt(m, g, pv) {
   if (m.kind !== 'heston' || hestonGrid(m, g)[0] === 440) return null;
-  const moved = abs(twoGrids((...grid) => pde2d(m, g, ...grid, false), ...hestonGrid(m, g).map(n => n / 2)).PV - pv);
+  const moved = abs(hestonPde(m, g, true).PV - pv);
   return moved > 1.8e-3 ? `${g.name}: the PDE price may be off by about ${+moved.toPrecision(1)}, more than the usual 0.001: the variance is low and volatile, and the value jumps at the barrier. The limits checked there are 0.003 over one year and 0.01 over three` : null;
 }
 
@@ -570,7 +626,7 @@ export function pde(m, g, o = DEFAULTS.pde, surface = false) {
   if (RATES.has(m.kind)) return pdeRates(m, g, Math.trunc(o.nx), Math.trunc(o.nt));
   if (!VANILLA.has(g.kind)) return null;
   if (LINE.has(m.kind)) return surface ? pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), true) : twoGrids((nx, nt) => pde1d(m, g, nx, nt), Math.trunc(o.nx), Math.trunc(o.nt));
-  return m.kind === 'heston' && g.kind !== 'forward' ? surface ? pde2d(m, g, 440, 80, 100) : twoGrids((...grid) => pde2d(m, g, ...grid), ...hestonGrid(m, g)) : null;
+  return m.kind === 'heston' && g.kind !== 'forward' ? surface ? pde2d(m, g, 440, 80, 100) : hestonPde(m, g) : null;
 }
 
 // --- the forward equation ---
