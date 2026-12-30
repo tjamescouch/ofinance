@@ -1,4 +1,5 @@
 """The kernels made from sel/stochastic.sel: every derivative against central differences, and the identities they obey."""
+import json
 import math
 import os
 import shutil
@@ -99,5 +100,9 @@ def test_the_committed_kernels_are_what_the_sel_file_makes(tmp_path):
     shutil.copy(js.ROOT / "src" / "live.py", tmp_path / "src")
     shutil.copytree(js.ROOT / "sel", tmp_path / "sel")
     subprocess.run([sys.executable, "src/live.py"], cwd=tmp_path, check=True, env={**os.environ, "SEL2METAL": live.find_sel2metal()})
+    split = lambda text: text.partition("export const ERFC = ")    # fitted in floating point, so its last digits depend on the machine
     for path in made:
-        assert (tmp_path / path).read_text() == (js.ROOT / path).read_text(), path
+        (new, _, fit), (old, _, kept) = split((tmp_path / path).read_text()), split((js.ROOT / path).read_text())
+        assert new == old, path
+        if fit or kept:
+            assert np.allclose(json.loads(fit.rstrip(";\n")), json.loads(kept.rstrip(";\n")), rtol=0, atol=1e-14), path
