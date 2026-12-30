@@ -4,7 +4,7 @@ stochastic differential equation drift and diffusion laws written once so every 
 
 ## state
 
-- geometric brownian motion and constant-elasticity-of-variance (`CEV`, `0 < beta <= 1` with exact absorption mass at zero) parameters: spot `S0`, risk-free rate `r`, dividend yield `q`, volatility `sigma`, and elasticity `beta`
+- geometric brownian motion and constant-elasticity-of-variance (`CEV`, `0 < beta <= 1`) parameters: spot `S0`, risk-free rate `r`, dividend yield `q`, volatility `sigma`, and elasticity `beta`
 - heston stochastic-volatility parameters: initial variance `v0`, mean-reversion speed `kappa`, long-run variance `theta`, vol-of-vol `xi`, and spot-vol correlation `rho`
 - sabr smile parameters (`alpha`, `beta`, `rho`, `nu`), merton / kou jump-diffusion parameters (`lambda_J`, `mu_J`, `sigma_J`), and hull-white / vasicek / cir short-rate parameters (`kappa_r`, `theta_r`, `sigma_r`)
 - Cholesky correlation factor `L` for multi-asset basket dynamics
@@ -15,6 +15,7 @@ stochastic differential equation drift and diffusion laws written once so every 
 - derive the exact symbolic Itô infinitesimal generator `L f = df/dt + mu * df/dx + 0.5 * sigma^2 * d2f/dx2` on any smooth observable `f(t, x)` via first- and second-order symbolic differentiation
 - step correlated multi-asset baskets, absorbing-zero `CEV` (`S^(1 - beta)` moment-matched transitions), full-truncation / quadratic-exponential Heston variance, jump-diffusion, `SABR`, and mean-reverting short-rate paths across Python, JavaScript, and WebGPU without negative-variance `NaN`s
 - simulate non-Markovian rough-volatility paths (`rBergomi` and rough Heston driven by fractional Brownian Volterra kernels `K(t - s) = (t - s)^(H - 0.5)` with Hurst exponent `0 < H < 0.5` and hybrid multifactor Markovian lifting) authored directly in `.sel` [not-implemented: today's volatility models are Markovian (`GBM`, `CEV`, `Heston`, `SABR`, and jump-diffusion); fractional Brownian kernel convolution and rough Bergomi `.sel` path stepping are not yet built]
+- refuse `CEV` with `beta > 1` by name [unclear: refuse it, or support it? decks up to `beta = 1.5` are accepted today, and at `beta = 1.5`, `sigma = 0.8`, 5 years an at-the-money call on 100 is 59.8 by Monte Carlo and 8.5 by PDE]
 
 ## interfaces
 
@@ -28,4 +29,5 @@ depends on:
 ## invariants
 
 - discounted asset price `exp(-(r - q) * t) * S_t` under risk-neutral drift satisfies the martingale conservation test within `3` standard errors across `65,536` antithetic paths (including `CEV` regimes where a non-zero fraction of paths absorb at `S = 0`)
-- symbolic Milstein derivative `sigma * '[x] sigma(x)` and Itô Hessian term `'[x]'[x] f(x)` match central finite differences within `1e-8` in float64
+- zero is absorbing under `CEV` with `beta < 0.99`: a path, a PDE value, and the forward density that reach `S = 0` stay there; for `beta` from `0.05` to `0.7`, with up to half the paths at zero, `P(S_T = 0)` is within `3e-3` of the exact law by density and `5e-3` by paths
+- symbolic Milstein derivative `sigma * '[x] sigma(x)` and Itô Hessian term `'[x]'[x] f(x)` match central finite differences within `1e-8 * max(1, |value|)` in float64
