@@ -34,7 +34,19 @@ async function run({id, text, view, leg, quick}) {
       if (!g) throw new Refused('the deck has no legs'); if (RATES.has(deck.model.kind) || deck.model.kind === 'basket') throw new Refused(`no value surface over (t, S) under ${deck.model.kind}`);
       return {leg: g.name, ...f.valueSurface(deck.model, g)};
     }),
-    calibration: () => attempt('calibration', () => { if (!deck.calibrate) throw new Refused('nothing to calibrate: add .quote T K iv lines and a .calibrate heston, sabr or svi card'); return {...f.calibrate(deck), F: Object.fromEntries(deck.quotes.map(q => [q[0], deck.model.S0 * Math.exp((deck.model.r - deck.model.q) * q[0])]))}; }),
+    calibration: async () => {    // a mesh takes seconds, so it stops for a newer deck, tells how far it is, and lets the view on screen go first
+      try {
+        if (!deck.calibrate) throw new Refused('nothing to calibrate: add .quote T K iv lines and a .calibrate heston, sabr, svi, localvol or slv card');
+        const fit = f.calibrating(deck); let s = fit.next(), since = performance.now();
+        for (; !s.done; s = fit.next()) {
+          if (performance.now() - since < 50) continue;
+          post(id, 'progress', s.value); await breathe(); if (latest !== id) return;
+          if (left.has(wanted)) { const first = wanted; left.delete(first); await stages[first](); if (latest !== id) return; }
+          since = performance.now();
+        }
+        post(id, 'calibration', {data: {...s.value, F: Object.fromEntries(deck.quotes.map(q => [q[0], deck.model.S0 * Math.exp((deck.model.r - deck.model.q) * q[0])]))}});
+      } catch (e) { if (!(e instanceof Refused)) throw e; post(id, 'calibration', {refused: e.message}); }
+    },
     hedge: () => attempt('hedge', () => f.hedge(deck)),
   };
   const left = new Set([view, 'mc', ...Object.keys(stages)]);

@@ -41,6 +41,11 @@ try {
   r.dragged = [deck(), $('#table').textContent];
   await preset('american_put'); $('#tab-paths').click(); await sleep(150); await idle(); r.american = $('#table').textContent;
   await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
+  await preset('calibrate_slv'); r.mesh = {rows: $('#table').textContent, traces: {}, tab: $('#tab-calibration').getAttribute('aria-selected')};
+  for (const t of ['residuals', 'local vol', 'leverage', 'fit']) { $(`[data-trace="${t}"]`).click(); await sleep(80); const s = $('#scope'), key = k => s.dispatchEvent(new W.KeyboardEvent('keydown', {key: k, bubbles: true})); key('ArrowRight'); key('ArrowRight'); await sleep(60); r.mesh.traces[t] = {ink: ink(), label: s.getAttribute('aria-label'), card: $('#card').textContent}; }
+  const slow = $('#deck').value.replace('calibrate slv', 'calibrate slv nodes=25'); $('#deck').value = slow; $('#run').click(); await until('progress of the fit', () => /% of its sweeps/.test($('#message').textContent)); r.mesh.progress = $('#message').textContent;
+  $('#tab-paths').click(); await until('another view while the mesh is fitted', () => /65,536 paths/.test($('#status').textContent) || $('#message').textContent === ''); r.mesh.meanwhile = [$('#stage').getAttribute('aria-busy'), ink()];
+  await preset('calibrate_svi'); r.mesh.after = [$('#table').textContent, all('[data-trace]').length];    // a newer deck ends the fit
   await preset('heston'); r.feller = $('#notices').textContent;
   $('#deck').value = '.model gbm S0=100 sigma=0\nA 1 call K=1 T=1'; $('#run').click(); await until('a refusal', () => /sigma/.test($('#message').textContent), 10000); r.refused = [$('#message').textContent, $('#notices').textContent];
   $('#deck').value = ''; $('#run').click(); await until('the empty deck to be refused', () => /no \.model/.test($('#message').textContent), 10000); r.empty = $('#message').textContent;

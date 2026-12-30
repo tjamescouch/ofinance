@@ -9,9 +9,13 @@ const $ = id => document.getElementById(id), esc = s => String(s).replace(/[&<>"
 const VIEWS = {paths: 'PATHS & DENSITY', payoff: 'PAYOFF & GREEKS', smile: 'VOL SMILE 3D', pde: 'PDE SURFACE', calibration: 'CALIBRATION', hedge: 'DELTA-HEDGE P&L'};
 const GREEKS = ['Delta', 'Gamma', 'Vega', 'Theta', 'Rho', 'Vanna', 'Volga'];
 const TRACES = {payoff: GREEKS, smile: ['implied', 'local'], pde: ['PV', 'Delta', 'Gamma']};
-const deckBox = $('deck'), scope = $('scope'), stage = $('stage'), solid = {smile: new Surface(), pde: new Surface()};
-let view = 'payoff', leg = null, trace = {payoff: 'Gamma', smile: 'implied', pde: 'PV'}, R = {}, job = 0, hover = null, map = null, dragging = false;
+const MESH_TRACES = {fit: null, residuals: null, 'local vol': 'vol', leverage: 'leverage'};    // what a calibrated mesh can show, and which mesh that is
+const deckBox = $('deck'), scope = $('scope'), stage = $('stage'), solid = {smile: new Surface(), pde: new Surface(), mesh: new Surface()};
+let view = 'payoff', leg = null, trace = {payoff: 'Gamma', smile: 'implied', pde: 'PV', calibration: 'fit'}, R = {}, job = 0, hover = null, map = null, dragging = false;
 
+const traces = () => view === 'calibration' ? Object.keys(MESH_TRACES).filter(t => { const m = R.calibration?.data?.mesh; return m && (!MESH_TRACES[t] || m[MESH_TRACES[t]]); }) : TRACES[view] ?? [];
+const meshOf = () => view === 'calibration' && traces().includes(trace.calibration) ? MESH_TRACES[trace.calibration] : null;    // the mesh on screen, if one is
+const turning = () => meshOf() ? solid.mesh : solid[view];
 // --- jobs: one worker answers drags, one does the long work. The drag worker only ever has one frame in hand. ---
 const quick = new Worker('worker.mjs', {type: 'module'}), full = new Worker('worker.mjs', {type: 'module'});
 let busy = false, waiting = null, timer = 0;
@@ -37,10 +41,11 @@ full.onmessage = ({data: {id, part, ...d}}) => {
   else if (part === 'mc') { R.mc = d.mc; for (const [n, r] of Object.entries(d.mc.legs)) { const p = R.price.legs[n]; p.mc = r; p.best ??= r.refused ? null : r; if (!p.closed && !p.pde && !r.refused) p.tele = telemetry(R.deck.model, R.deck.legs.find(g => g.name === n), r); } }
   else if (part === 'tilt') { leaning = false; R.tilt = d.tilt === null || !$('tilt-on').checked ? null : d; if (R.tilt) d.image = phosphor(d.columns, 160); if (next) { next = false; lean(); } else if (R.tilt && view === 'paths') say(tilted(d)); }
   else if (part === 'cloud') { R.cloud = d; if (!d.refused) d.image = phosphor(d.columns, d.rows); notice(); }
+  else if (part === 'progress') { R.progress = `fitting ${d.what}: step ${d.steps + 1}, ${Math.round(100 * d.share)}% of its sweeps, RMS ${fmt(d.rms, 3)} bps`; if (view === 'calibration') draw(); return; }
   else if (part === 'done') { working(false); R.pending = false; R.ms = d.ms; summary(); }
   else R[part] = d;
   if (part === 'book' && d.data) { const has = n => Object.values(d.data.legs).some(l => l[n].some(Number.isFinite)); if (!has(trace.payoff)) trace.payoff = ['Gamma', 'Delta', 'Rho', ...GREEKS].find(has) ?? 'Gamma'; }
-  if (part === 'calibration') notice();
+  if (part === 'calibration') { solid.mesh.node = null; notice(); }
   render();
 };
 for (const w of [quick, full]) w.onerror = e => { working(false); notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
@@ -100,7 +105,7 @@ function render() {
   const legs = R.deck?.legs ?? [], chips = $('chips'), names = legs.map(g => `${g.name} ${g.qty} ${g.kind}`).join('|');
   if (chips.dataset.names !== names) { chips.dataset.names = names; chips.innerHTML = legs.map((g, i) => `<button data-leg="${esc(g.name)}">${swatch(i)}${esc(g.name)} ${g.qty > 0 ? '+' : ''}${g.qty} ${esc(g.kind)}</button>`).join(''); }
   for (const b of chips.children) { b.setAttribute('aria-pressed', b.dataset.leg === leg); b.setAttribute('aria-label', describe(b.dataset.leg)); }
-  const tr = TRACES[view] ?? []; $('greeks').innerHTML = tr.map(t => `<button data-trace="${t}" aria-pressed="${t === trace[view]}">${t}</button>`).join('');
+  const tr = traces(); if (tr.length && view === 'calibration' && !tr.includes(trace.calibration)) trace.calibration = 'fit'; $('greeks').innerHTML = tr.map(t => `<button data-trace="${t}" aria-pressed="${t === trace[view]}">${t}</button>`).join('');
   const vol = R.cloud?.vol, to = $('tilt-to'); $('tilt').hidden = view !== 'paths' || !(vol > 0);
   if (vol > 0) { const v = `${(vol * to.value).toFixed(1)}%`; $('tilt-is').textContent = v; to.setAttribute('aria-valuetext', `${v}, which is ${to.value}% of the model's`); }
   table(); draw(); pins(); card();
@@ -127,7 +132,7 @@ const DRAW = {paths: drawPaths, payoff: drawPayoff, smile: drawSmile, pde: drawP
 function draw() {
   map = null; let msg = '';
   const part = {paths: 'cloud', payoff: 'book'}[view] ?? view, d = R[part];
-  if (R.refused) msg = R.refused; else if (d?.refused) msg = d.refused; else if (!d) msg = 'computing';
+  if (R.refused) msg = R.refused; else if (d?.refused) msg = d.refused; else if (!d) msg = view === 'calibration' && R.progress || 'computing';
   $('message').textContent = msg; $('message').style.display = msg ? 'grid' : 'none';
   if (!R.pending && !R.refused && R.ms !== undefined && !dragging) $('status').textContent = `done in ${Math.round(R.ms)} ms`;
   if (msg) { fit(scope); scope.setAttribute('aria-label', msg); return; }
@@ -190,7 +195,25 @@ function drawPde(d) {
   map = {kind: 'pde'}; scope.setAttribute('aria-label', `${k} of ${d.leg} over spot and time, from the ${d.by}. Arrow keys move between nodes; shift and arrows turn it.`); if (!R.pending) $('status').textContent = `${d.leg}: ${d.by}${d.boundary ? ' · dashed: exercise boundary S*(t)' : ''}`;
 }
 
+function drawMesh(d, key) {    // the fitted mesh itself, over spot and time
+  const m = d.mesh, name = key === 'vol' ? 'local volatility, %' : 'leverage L';
+  solid.mesh.draw(scope, {x: m.S, y: m.t, z: key === 'vol' ? m.vol.map(r => r.map(v => 100 * v)) : m.leverage, xName: 'S', yName: 't, years', zName: name});
+  map = {kind: 'mesh'}; if (!R.pending) $('status').textContent = `${m.t.length} × ${m.S.length} mesh · RMS ${fmt(d.rms_bps, 3)} bps in ${d.steps} steps`;
+  scope.setAttribute('aria-label', `Fitted ${name.replace(', %', '')} over spot and time, ${m.t.length} times by ${m.S.length} spots. Arrow keys move between nodes; shift and arrows turn it.`);
+}
+function drawResiduals(d) {
+  const {c, w, h} = fit(scope), n = d.slices.length, k = Math.min(n, Math.max(1, Math.ceil(Math.sqrt(n * w / h / 1.5)))), rows = Math.ceil(n / k), cw = w / k, ch = (h - 26) / rows, bps = r => 1e4 * (r[3] - r[2]), top = Math.max(...d.rows.map(r => Math.abs(bps(r)))), Y = divisions(-Math.max(0.1, top), Math.max(0.1, top), 8), xs = d.slices.flatMap(s => [s.k[0], s.k.at(-1)]), X = divisions(Math.min(...xs), Math.max(...xs), 10);
+  map = {kind: 'calibration', panels: []};
+  d.slices.forEach((s, i) => {
+    const box = {x: (i % k) * cw + 50, y: Math.floor(i / k) * ch + 28, w: cw - 66, h: ch - 58}, f = frame(c, box, X, Y, {xName: 'ln(K / F)', yName: `T = ${s.T} · error, bps`});
+    line(c, box, [box.x, box.x + box.w], [f.py(0), f.py(0)], {width: 1, color: INK.mid});
+    for (const r of d.rows.filter(r => r[0] === s.T)) { const x = f.px(Math.log(r[1] / d.F[s.T])), y = f.py(bps(r)); line(c, box, [x, x], [f.py(0), y], {width: 2}); c.beginPath(); c.arc(x, y, 4, 0, 7); c.fillStyle = '#fff'; c.fill(); map.panels.push({x, y, r}); }
+  });
+  c.fillStyle = INK.mid; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText(`${d.kind} · RMS ${fmt(d.rms_bps, 3)} bps · largest ${fmt(top, 3)} bps · error: model − quote`, 14, h - 10);
+  scope.setAttribute('aria-label', `Residuals of ${d.kind} at ${d.rows.length} quotes in basis points: RMS ${fmt(d.rms_bps, 3)}, largest ${fmt(top, 3)}. Arrow keys move between quotes.`);
+}
 function drawCalibration(d) {
+  if (meshOf()) return drawMesh(d, meshOf()); if (d.mesh && trace.calibration === 'residuals') return drawResiduals(d);
   const {c, w, h} = fit(scope), n = d.slices.length, cols = Math.ceil(Math.sqrt(n * w / h / 1.5)) || 1, k = Math.min(n, Math.max(1, cols)), rows = Math.ceil(n / k), cw = w / k, ch = (h - 26) / rows, all = [...d.rows.flatMap(r => [r[2], r[3]]), ...d.slices.flatMap(s => s.w.map(v => Math.sqrt(Math.max(v, 0) / s.T)))].map(v => 100 * v), Y = divisions(Math.min(...all), Math.max(...all), 8), xs = d.slices.flatMap(s => [s.k[0], s.k.at(-1)]), X = divisions(Math.min(...xs), Math.max(...xs), 10);
   map = {kind: 'calibration', panels: []};
   d.slices.forEach((s, i) => {
@@ -199,8 +222,8 @@ function drawCalibration(d) {
     line(c, box, s.k.map(f.px), s.w.map(v => f.py(100 * Math.sqrt(Math.max(v, 0) / s.T))), {width: 2});
     for (const r of d.rows.filter(r => r[0] === s.T)) { const x = f.px(Math.log(r[1] / d.F[s.T])), y = f.py(100 * r[2]); c.beginPath(); c.arc(x, y, 4.5, 0, 7); c.fillStyle = '#0a0a0a'; c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 1.6; c.setLineDash([]); c.stroke(); map.panels.push({x, y, r}); }
   });
-  const text = d.params.map(([T, p]) => `${T === null ? '' : `T=${T}  `}${PARAMS[d.kind].map((q, i) => `${q} ${fmt(p[i])}`).join('  ')}`); c.fillStyle = INK.mid; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText(`${d.kind} · RMS ${fmt(d.rms_bps, 3)} bps · circles: quotes, line: fit${text.length === 1 ? ' · ' + text[0] : ''}`, 14, h - 10);
-  scope.setAttribute('aria-label', `${d.kind} fitted to ${d.rows.length} quotes, RMS error ${fmt(d.rms_bps, 3)} basis points. ${text.join('; ')}. ${d.warnings.length ? d.warnings.join('; ') : 'No static arbitrage found.'}`);
+  const text = d.params.map(([T, p]) => `${T === null ? '' : `T=${T}  `}${(PARAMS[d.kind] ?? []).map((q, i) => `${q} ${fmt(p[i])}`).join('  ')}`); c.fillStyle = INK.mid; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText(`${d.kind} · RMS ${fmt(d.rms_bps, 3)} bps · circles: quotes, line: fit${text.length === 1 ? ' · ' + text[0] : ''}${d.mesh ? ` · grid good to about ${fmt(d.grid_bps, 2)} bps · legs stay under .model` : ''}`, 14, h - 10);
+  scope.setAttribute('aria-label', `${d.kind} fitted to ${d.rows.length} quotes, RMS error ${fmt(d.rms_bps, 3)} basis points. ${text.length ? text.join('; ') + '. ' : ''}${d.warnings.length ? d.warnings.join('; ') : 'No static arbitrage found.'}`);
 }
 
 function drawHedge({runs}) {
@@ -275,16 +298,17 @@ function card() {
       const d = R.smile.data, [i, j] = solid.smile.node, T = d.Ts[j], F = d.S0 * Math.exp((d.r - d.q) * T), K = F * Math.exp(d.ks[i]), iv = d.iv[j][i], phi = K >= F ? 1 : -1;
       if (Number.isFinite(iv)) { const o = bs(d.S0, K, T, d.r, d.q, iv, phi); text = `<b>${phi > 0 ? 'call' : 'put'} K ${fmt(K)} T ${fmt(T, 3)}</b>\n` + [['PV', o[0]], ['IV %', 100 * iv], ['local %', 100 * d.local[j][i]], ['Delta', o[1]], ['Gamma', o[2]], ['Vega', o[3]], ['Theta', -o[4]], ['Vanna', o[6]], ['Volga', o[7]]].map(([k, v]) => lineOf(k + ' ', fmt(v))).join('\n') + '\n<small>Black–Scholes Greeks at this IV</small>'; at = [12, 12]; }
     } else if (map.kind === 'pde' && solid.pde.node) { const d = R.pde.data, [i, j] = solid.pde.node; text = `<b>${esc(d.leg)}</b> S ${fmt(d.S[i])} t ${fmt(d.t[j], 3)}\n` + ['PV', 'Delta', 'Gamma'].map(k => lineOf(k, fmt(d[k][j][i]))).join('\n'); at = [12, 12]; }
-    else if (map.kind === 'calibration' && hover.quote) { const r = hover.quote.r; text = `<b>K ${r[1]} T ${r[0]}</b>\n${lineOf('quote', (100 * r[2]).toFixed(3))}\n${lineOf('model', (100 * r[3]).toFixed(3))}\n${lineOf('bps', (1e4 * (r[3] - r[2])).toFixed(2))}`; at = [hover.quote.x, hover.quote.y]; }
+    else if (map.kind === 'mesh' && solid.mesh.node) { const m = R.calibration.data.mesh, [i, j] = solid.mesh.node; text = `<b>S ${fmt(m.S[i])} t ${fmt(m.t[j], 3)}</b>\n${lineOf(m.leverage ? 'local % ' : 'vol %', fmt(100 * m.vol[j][i]))}${m.leverage ? '\n' + lineOf('L', fmt(m.leverage[j][i])) : ''}`; at = [12, 12]; }
+    else if (map.kind === 'calibration' && hover.quote) { const r = hover.quote.r; text = `<b>K ${r[1]} T ${r[0]}</b>\n${lineOf('quote', (100 * r[2]).toFixed(3))}\n${lineOf('model', (100 * r[3]).toFixed(3))}\n${lineOf('bps', (1e4 * (r[3] - r[2])).toFixed(2).replace(/^-(0\.0+)$/, '$1'))}`; at = [hover.quote.x, hover.quote.y]; }
   }
   box.innerHTML = text; box.style.display = text ? 'block' : 'none';
   if (text) { const w = box.offsetWidth, h = box.offsetHeight; box.style.left = Math.max(4, at[0] + 16 + w > stage.clientWidth ? at[0] - w - 16 : at[0] + 16) + 'px'; box.style.top = Math.max(4, Math.min(at[1] + 12, stage.clientHeight - h - 6)) + 'px'; }
 }
 let turn = null;
-scope.onpointerdown = e => { if (solid[view]) { turn = [e.clientX, e.clientY]; scope.setPointerCapture(e.pointerId); } };
+scope.onpointerdown = e => { if (turning()) { turn = [e.clientX, e.clientY]; scope.setPointerCapture(e.pointerId); } };
 scope.onpointerup = scope.onpointercancel = () => { turn = null; };
 scope.onpointermove = e => {
-  if (!map) return; const r = stage.getBoundingClientRect(), px = e.clientX - r.left - 1, py = e.clientY - r.top - 1, s = solid[view];
+  if (!map) return; const r = stage.getBoundingClientRect(), px = e.clientX - r.left - 1, py = e.clientY - r.top - 1, s = turning();
   if (turn && s) { s.yaw += (e.clientX - turn[0]) * 0.008; s.pitch = Math.max(0.05, Math.min(1.5, s.pitch + (e.clientY - turn[1]) * 0.006)); turn = [e.clientX, e.clientY]; }
   else if (s) { s.node = s.pick(px, py); hover = s.node ? {node: true} : null; }
   else if (map.kind === 'calibration') { const q = map.panels.map(p => [Math.hypot(p.x - px, p.y - py), p]).sort((a, b) => a[0] - b[0])[0]; hover = q && q[0] < 24 ? {quote: q[1]} : null; }
@@ -293,9 +317,9 @@ scope.onpointermove = e => {
 };
 scope.onpointerleave = () => { if (!turn) { hover = null; draw(); card(); } };
 scope.onkeydown = e => {
-  const d = {ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1]}[e.key]; if (!d || !map) return; e.preventDefault(); const s = solid[view];
+  const d = {ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1]}[e.key]; if (!d || !map) return; e.preventDefault(); const s = turning();
   if (s) {
-    const data = R[view].data, nx = (data.ks ?? data.S).length, ny = (data.Ts ?? data.t).length;
+    const data = meshOf() ? R.calibration.data.mesh : R[view].data, nx = (data.ks ?? data.S).length, ny = (data.Ts ?? data.t).length;
     if (e.shiftKey) { s.yaw += d[0] * 0.1; s.pitch = Math.max(0.05, Math.min(1.5, s.pitch + d[1] * 0.08)); } else { const n = s.node ?? [nx >> 1, ny >> 1]; s.node = s.node ? [Math.max(0, Math.min(nx - 1, n[0] + d[0])), Math.max(0, Math.min(ny - 1, n[1] + d[1]))] : n; hover = {node: true}; }
   } else if (map.kind === 'calibration') { const p = map.panels, i = p.findIndex(q => q.r === hover?.quote?.r); hover = {quote: p[(i + d[0] + d[1] + p.length) % p.length]}; }
   else if (map.ix) { const b = map.box, px = Math.max(b.x, Math.min(b.x + b.w, (hover?.px ?? b.x + b.w / 2) + d[0] * b.w / 50)), py = Math.max(b.y, Math.min(b.y + b.h, (hover?.py ?? b.y + b.h / 2) - d[1] * b.h / 40)); hover = {x: map.ix(px), y: map.iy(py), px, py}; }

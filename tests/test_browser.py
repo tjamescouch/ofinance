@@ -80,6 +80,17 @@ def test_presets_warnings_and_refusals(page):
     assert "sigma must be positive" in page["refused"][0] and "no .model" in page["empty"]
 
 
+def test_a_calibrated_mesh_is_fitted_in_the_background_and_shown(page):
+    m = page["mesh"]
+    assert m["tab"] == "true" and "Calibration to quotes" in m["rows"]
+    for name, said in {"fit": "slv fitted to 20 quotes", "residuals": "Residuals of slv at 20 quotes", "local vol": "Fitted local volatility over spot and time", "leverage": "Fitted leverage L over spot and time"}.items():
+        assert said in m["traces"][name]["label"] and m["traces"][name]["ink"] > 500 and m["traces"][name]["card"], name
+    assert m["progress"].startswith("fitting ") and "bps" in m["progress"]
+    assert m["meanwhile"][0] == "true" and m["meanwhile"][1] > 500    # another view is drawn before the fit is done
+    assert "33.000" in m["after"][0]    # the newer deck's first quote
+    assert m["after"][1] == 0
+
+
 def test_a_share_link_opens_the_same_deck(page):
     assert page["link"] == "the link is in the address bar"
     assert page["hash"].startswith("#deck=") and page["shared"] == page["key"]

@@ -114,4 +114,64 @@ ATM 1 call K=100 T=1
 .calibrate svi
 .end
 `],
+  ['calibrate_localvol', 'Local volatility mesh from quotes', `* Synthetic quotes, made from a known local volatility: a skew that fades with time over a level that rises.
+.model gbm S0=100 r=0.02 q=0.01 sigma=0.2
+ATM 1 call K=100 T=1
+.quote 0.2 80 0.2020
+.quote 0.2 90 0.1904
+.quote 0.2 95 0.1842
+.quote 0.2 100 0.1779
+.quote 0.2 105 0.1717
+.quote 0.2 110 0.1659
+.quote 0.2 120 0.1559
+.quote 0.4 75 0.2097
+.quote 0.4 85 0.1999
+.quote 0.4 95 0.1888
+.quote 0.4 100 0.1832
+.quote 0.4 105 0.1776
+.quote 0.4 115 0.1676
+.quote 0.4 125 0.1596
+.quote 1.0 70 0.2160
+.quote 1.0 80 0.2089
+.quote 1.0 90 0.2008
+.quote 1.0 100 0.1923
+.quote 1.0 110 0.1844
+.quote 1.0 120 0.1777
+.quote 1.0 135 0.1701
+.quote 2.0 60 0.2197
+.quote 2.0 75 0.2129
+.quote 2.0 90 0.2050
+.quote 2.0 100 0.1996
+.quote 2.0 115 0.1924
+.quote 2.0 130 0.1869
+.quote 2.0 150 0.1819
+.calibrate localvol
+.end
+`],
+  ['calibrate_slv', 'Stochastic local volatility from quotes', `* The quotes of the Heston example, under a Heston model that does not fit them: leverage L(t, S) on its volatility makes up the rest.
+.model heston S0=100 r=0.02 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.3 rho=-0.3
+ATM 1 call K=100 T=1
+.quote 0.25 80 0.2879
+.quote 0.25 90 0.2523
+.quote 0.25 100 0.2161
+.quote 0.25 110 0.1887
+.quote 0.25 120 0.1828
+.quote 0.5 80 0.2758
+.quote 0.5 90 0.2442
+.quote 0.5 100 0.2142
+.quote 0.5 110 0.1909
+.quote 0.5 120 0.1810
+.quote 1.0 80 0.2610
+.quote 1.0 90 0.2372
+.quote 1.0 100 0.2158
+.quote 1.0 110 0.1983
+.quote 1.0 120 0.1866
+.quote 2.0 80 0.2496
+.quote 2.0 90 0.2342
+.quote 2.0 100 0.2208
+.quote 2.0 110 0.2092
+.quote 2.0 120 0.1998
+.calibrate slv
+.end
+`],
 ];
