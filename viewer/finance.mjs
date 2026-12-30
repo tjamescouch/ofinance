@@ -587,6 +587,20 @@ export class Draws {
   }
 }
 
+// Some paths of a larger set, by their numbers there: what a check needs to replay a few of WebGPU's.
+export class Few extends Draws {
+  constructor(paths, seed, chosen) { super(paths, seed); this.N = chosen.length; this.chosen = chosen; }
+  fill(dim, f) {
+    const {half, seed} = this;
+    return Float64Array.from(this.chosen, q => {
+      const rep = Math.trunc(q / (2 * half)), k = q % (2 * half), j = k % half, key = hash3(seed, rep, dim); let x = 0;
+      if (dim < 64) for (let b = 0; j >> b; b++) if (j >> b & 1) x ^= SOBOL[dim * 32 + b];
+      const u = ((dim < 64 ? owen(x, key) : hash3(key, j, dim)) + 0.5) / 4294967296; return f(k < half ? u : 1 - u);
+    });
+  }
+  normal(dim) { return this.fill(dim, ninv); }
+}
+
 export function bridge(n) {    // [index, left, right]: the end first, then midpoints, breadth first
   const out = [[n, 0, -1]], queue = [[0, n]];
   for (let s = 0; s < queue.length; s++) { const [a, b] = queue[s]; if (b - a > 1) { const c = (a + b) >> 1; out.push([c, a, b]); queue.push([a, c], [c, b]); } }

@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8"><title>ofinance: the workbench on a faulty GPU</title>
+<iframe id="page" style="width:1280px;height:800px;border:0"></iframe>
+<script type="module">
+// Opened by chrome.py, which serves one file with a fault in it. Opens each deck in the page and posts what a reader is told.
+import {toFragment} from '/viewer/deck.mjs';
+const out = {adapter: null, results: {}}, page = document.getElementById('page'), sleep = ms => new Promise(f => setTimeout(f, ms));
+try {
+  out.adapter = await navigator.gpu?.requestAdapter() ? 'yes' : null;
+  for (const [name, {deck}] of out.adapter ? Object.entries(await (await fetch('/jobs')).json()) : []) {
+    page.src = 'about:blank'; await sleep(50);
+    const ready = new Promise(f => { page.onload = f; }); page.src = '/viewer/index.html' + toFragment(deck); await ready;
+    const $ = s => page.contentDocument.querySelector(s), t0 = Date.now();
+    while ($('#stage').getAttribute('aria-busy') !== 'false') { if (Date.now() - t0 > 60000) throw new Error('timed out: ' + $('#status').textContent); await sleep(40); }
+    out.results[name] = Object.fromEntries(['notices', 'ledger', 'table'].map(n => [n, $('#' + n).textContent]));
+  }
+} catch (e) { out.error = `${e.message}\n${e.stack}`; }
+await fetch('/result', {method: 'POST', body: JSON.stringify(out)});
+</script>

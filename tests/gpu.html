@@ -8,13 +8,19 @@ import {Draws, brownian} from '/viewer/finance.mjs';
 import {openGpu, simulateOnGpu} from '/viewer/gpu.mjs';
 import {priceLegOnGpu} from '/viewer/gpu_multiasset.mjs';
 import {priceLeg} from '/viewer/multiasset.mjs';
+import {check} from '/viewer/gpu_check.mjs';
 const out = {adapter: null, results: {}};
 try {
   const device = await openGpu();
   if (device) {
     out.adapter = device.label || 'unnamed';
-    for (const [name, {deck, density, several}] of Object.entries(await (await fetch('/jobs')).json())) {
+    for (const [name, {deck, density, several, fault}] of Object.entries(await (await fetch('/jobs')).json())) {
       try {
+        if (fault) {    // what the startup check says of a compiler that turns fault[0] into fault[1]
+          const broken = await openGpu(), make = broken.createShaderModule.bind(broken); let hit = 0;
+          broken.createShaderModule = ({code}) => { const bad = code.replace(...fault); hit += bad !== code; return make({code: bad}); };
+          const t0 = performance.now(), said = await check(broken); out.results[name] = {said, hit, ms: performance.now() - t0}; broken.destroy(); continue;
+        }
         if (several) {    // every leg by the engine for several assets, in float32 on WebGPU and in float64
           const d = parse(deck), legs = {};
           for (const g of d.legs) {

@@ -28,20 +28,21 @@ SOFTWARE = [
 ]
 
 
-def run(jobs: dict, timeout: float = 240, page: str = "gpu.html") -> dict:
+def run(jobs: dict, timeout: float = 240, page: str = "gpu.html", faults: dict | None = None) -> dict:
+    """faults: {file: (text, what is served in its place)}, to see what the page makes of a broken part."""
     if not os.environ.get("OFINANCE_SOFTWARE_GPU"):
-        return _run(jobs, timeout, [], page)
-    if page != "gpu.html":
-        return _run(jobs, timeout, ["--no-sandbox"], page)
+        return _run(jobs, timeout, [], page, faults)
+    if page == "ui.html":
+        return _run(jobs, timeout, ["--no-sandbox"], page, faults)
     for flags in SOFTWARE:
-        out = _run(jobs, timeout, ["--no-sandbox", *flags], page)
+        out = _run(jobs, timeout, ["--no-sandbox", *flags], page, faults)
         died = any("Instance dropped" in r.get("error", "") for r in out["results"].values())    # Chrome's GPU process crashed: not an answer
         if out["adapter"] and not died:
             break
     return out
 
 
-def _run(jobs: dict, timeout: float, extra: list[str], page: str) -> dict:
+def _run(jobs: dict, timeout: float, extra: list[str], page: str, faults: dict | None = None) -> dict:
     done, answer = threading.Event(), {}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -54,10 +55,16 @@ def _run(jobs: dict, timeout: float, extra: list[str], page: str) -> dict:
             pass
 
         def do_GET(self):
-            if self.path != "/jobs":
+            fault = (faults or {}).get(self.path.lstrip("/"))
+            if self.path != "/jobs" and not fault:
                 return super().do_GET()
             body = json.dumps(jobs).encode()
+            if fault:
+                text = (ROOT / self.path.lstrip("/")).read_text()
+                assert text.count(fault[0]) == 1, fault
+                body = text.replace(*fault).encode()
             self.send_response(200)
+            self.send_header("Content-Type", "text/javascript" if fault else "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

@@ -4,8 +4,9 @@
 //   the Malliavin weights along fresh paths. Means and standard errors are taken from its sums in float64 (answer in multiasset.mjs).
 import wgsl from './stochastic.wgsl.mjs';
 import {SOBOL, ERFC} from './tables.mjs';
-import {RANDOM, f, bridgeTables} from './gpu.mjs';
-import {setup, answer, counted, pairs, RIDGE, STILL, FIT_PATHS, FIT_SEED, REPS} from './multiasset.mjs';
+import {RANDOM, f, bridgeTables, Mismatch, REPLAYED, STRAY} from './gpu.mjs';
+import {Few, brownian} from './finance.mjs';
+import {setup, answer, run, walk, counted, pairs, RIDGE, STILL, FIT_PATHS, FIT_SEED, REPS} from './multiasset.mjs';
 
 const array = (name, v) => `var<private> ${name}: array<f32, ${v.length}> = array<f32, ${v.length}>(${v.map(f)});`;
 const ROUNDS = 3;    // of each solve, all but the first on what the last left over
@@ -191,6 +192,22 @@ fn gather() -> f32 { for (var s = 32u; s > 0u; s = s >> 1u) { for (var j = 0u; j
   ${H ? `for (var m = 0u; m < ${H}u; m++) { sums[block * ${H}u + m] = S[m]; }` : ''}
 }`; };
 
+// Replays some blocks of the last pass in float64, by the rule WebGPU found: a poor rule only widens the bounds, but a fault in this pass
+// gives a wrong price. Paths must agree, and so must the sums behind each kind of Greek in most of the blocks.
+const OFF = 2e-4, GREEK_OFF = 1e-2;    // of the notional or of what the path pays; of the largest sum of its kind
+function audit(c, beta, o, s, {paths, seed, chunk, blocks, H}) {
+  const {a: {d}, notional} = c, few = Math.min(blocks, Math.ceil(REPLAYED / chunk)), Q = pairs(d).length, kinds = H ? [[0, d], [d, d + Q], [d + Q, H]] : [];
+  let stray = 0, skew = 0;
+  for (let i = 0; i < few; i++) {
+    const b = Math.floor((i + 0.5) * blocks / few), chosen = Array.from({length: chunk}, (_, j) => b * chunk + j), {got, best, paid, sums} = run(c, beta, walk(c, new Few(paths, seed, chosen), brownian));
+    chosen.forEach((q, j) => { const near = (x, y) => Math.abs(x - y) <= OFF * Math.max(notional, Math.abs(y)); if (!near(o[4 * q], got[j]) || !near(o[4 * q + 1], best[j]) || !near(o[4 * q + 2], paid[j])) stray++; });
+    const want = Float64Array.from({length: H}, (_, h) => { let v = 0; for (let r = h; r < sums.length; r += H) v += sums[r]; return v; });
+    if (!kinds.every(([from, to]) => { const most = want.subarray(from, to).reduce((m, v) => Math.max(m, Math.abs(v)), 1e-4 * notional); return want.subarray(from, to).every((v, h) => Math.abs(s[b * H + from + h] - v) <= GREEK_OFF * most); })) skew++;
+  }
+  if (stray > STRAY * few * chunk) throw new Mismatch(`${stray} of ${few * chunk} paths replayed in float64 came out different`);
+  if (skew > few / 2) throw new Mismatch(`the Greeks of ${skew * chunk} of ${few * chunk} paths replayed in float64 came out different`);
+}
+
 const USES = {start: [0, 1, 2, 3, 4, 5, 7], look: [0, 4, 5, 6, 7], gram: [0, 6, 8], factor: [8, 9], right: [6, 10], solve: [0, 8, 9, 10], left_over: [0, 6, 7, 9], back: [0, 4, 6, 7, 9], follow: [0, 1, 2, 3, 4, 9, 11]};
 
 export async function priceLegOnGpu(device, m, assets, corr, g, paths, seed) {
@@ -222,6 +239,7 @@ export async function priceLegOnGpu(device, m, assets, corr, g, paths, seed) {
     if (B.subarray(n * C).some(v => v < 0)) throw new Error('normal equations too close to singular for float32');
     const column = e => Float64Array.from({length: paths}, (_, q) => o[4 * q + e]), sums = new Float64Array(REPS * H), beta = dates.sort((x, y) => x - y).map(i => Float64Array.from(B.subarray(i * C, (i + 1) * C)));
     for (let b = 0; b < blocks; b++) for (let e = 0, r = Math.trunc(b * REPS / blocks); e < H; e++) sums[r * H + e] += s[b * H + e];
+    audit(c, beta, o, s, {paths, seed, chunk, blocks, H});
     const got = answer(c, beta, {got: column(0), best: column(1), paid: column(2), sums});
     if (![got.PV, got.lower ?? 0, got.upper ?? 0].every(Number.isFinite)) throw new Error('not a number in float32');
     return got;

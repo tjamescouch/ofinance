@@ -2,10 +2,23 @@
 // Only paths come from here. Payoffs, means and tail quantiles are taken from them in float64 (ensemble in finance.mjs).
 import wgsl from './stochastic.wgsl.mjs';
 import {SOBOL, ERFC} from './tables.mjs';
-import {REPS, bridge, cholesky, cevTable} from './finance.mjs';
+import {REPS, Few, bridge, cholesky, cevTable, paths as walked} from './finance.mjs';
 import {merton_comp, kou_comp, hw_shift} from './stochastic.sel.mjs';
 
 export const f = x => { const s = String(Math.fround(x)); return /[.e]/.test(s) ? s : s + '.0'; };
+
+// A result that float64 does not bear out: on a few hundred of its own paths, more than STRAY of them are off by more than the engine allows.
+export class Mismatch extends Error {}
+export const REPLAYED = 512, STRAY = 0.02;    // float32 may choose otherwise on a path that is close to the edge, so a few may stray
+const OFF = 1e-3, LEAST = 1e-6;    // of the largest price or rate along the path; and in all, for a rate that stays about zero
+
+// Replays some of the paths in float64.
+function audit(deck, t, S) {
+  const {paths, seed} = deck.mc, few = Math.min(REPLAYED, paths), chosen = Array.from({length: few}, (_, i) => Math.floor((i + 0.5) * paths / few)), want = walked(deck, t, new Few(paths, seed, chosen)).S;
+  let stray = 0;
+  chosen.forEach((q, i) => { const most = want.reduce((m, row) => Math.max(m, Math.abs(row[i])), 0); if (!want.every((row, n) => Math.abs(S[n][q] - row[i]) <= OFF * most + LEAST)) stray++; });
+  if (stray > STRAY * few) throw new Mismatch(`${stray} of ${few} paths replayed in float64 came out different`);
+}
 
 export async function openGpu() {
   const adapter = await globalThis.navigator?.gpu?.requestAdapter();
@@ -152,6 +165,7 @@ export async function simulateOnGpu(device, deck, t) {
       back.unmap();
     }
     t.forEach((s, i) => { const by = from.scale?.(s) ?? 1, more = from.shift?.(s) ?? 0, row = all[i]; if (by !== 1 || more) for (let p = 0; p < paths; p++) row[p] = row[p] * by + more; });
+    audit(deck, t, all);
     return {t, S: all.slice(0, n + 1), v: keep ? all.slice(n + 1) : null, J: null};
   } finally {
     made.forEach(b => b.destroy());

@@ -2,7 +2,8 @@
 import * as f from './finance.mjs';
 import {parse, Refused, RATES} from './deck.mjs';
 import {divisions} from './plot.mjs';
-import {openGpu, simulateOnGpu} from './gpu.mjs';
+import {simulateOnGpu, Mismatch} from './gpu.mjs';
+import {openChecked} from './gpu_check.mjs';
 import {priceLegOnGpu} from './gpu_multiasset.mjs';
 import {deep} from './multiasset.mjs';
 
@@ -68,12 +69,12 @@ async function several(id, deck) {
   if (gpu) for (const g of mine) {
     if (latest !== id) break;
     try { given[g.name] = await priceLegOnGpu(gpu, m, assets, corr, g, mc.paths, mc.seed); } catch (e) { missed.add(`${g.name}: ${e.message.split('\n')[0]}`); }
-  } else if (!missed.size) missed.add('WebGPU is unavailable here');
+  }
   const done = Object.keys(given).length;
   return {given, by: done === mine.length ? `WebGPU ${gpu.label ?? ''}`.trim() : done ? 'WebGPU and float64 CPU' : 'float64 CPU', why: [...missed].join('; ')};
 }
 
-async function opened() { const device = await openGpu() ?? undefined; device?.lost.then(() => { if (gpu === device) gpu = undefined; }); return device; }
+async function opened() { const device = await openChecked(); device.lost.then(() => { if (gpu === device) gpu = undefined; }); return device; }
 
 async function cloud(id, deck) {
   const {model: m, legs, mc} = deck, t0 = performance.now();
@@ -82,8 +83,8 @@ async function cloud(id, deck) {
   const equity = !RATES.has(m.kind) && m.kind !== 'basket', grid = f.grid(m, legs, Math.trunc(mc.steps), true);
   try {
     gpu ??= await opened();
-    if (gpu) { sim = await simulateOnGpu(gpu, deck, grid); by = `WebGPU ${gpu.label ?? ''}`.trim(); } else why = 'WebGPU is unavailable here';
-  } catch (e) { why = `WebGPU failed (${e.message.split('\n')[0]})`; gpu = undefined; }
+    sim = await simulateOnGpu(gpu, deck, grid); by = `WebGPU ${gpu.label ?? ''}`.trim();
+  } catch (e) { why = gpu ? `WebGPU failed (${e.message.split('\n')[0]})` : e.message; if (!(e instanceof Mismatch)) gpu = undefined; }
   sim ??= f.paths(deck, grid);
   if (equity && m.kind !== 'sabr') summary = f.ensemble(deck, sim);
   const ms = performance.now() - t0;

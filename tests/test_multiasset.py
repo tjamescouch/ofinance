@@ -137,15 +137,50 @@ def test_both_engines_give_the_same_numbers():
             np.testing.assert_allclose(v, theirs["cross"][key], rtol=1e-7, atol=1e-8, err_msg=f"{name} {key}")
 
 
+LOST = "w[e] = y; } }"    # where a shader stores each asset's motion; Metal's compiler once lost asset 0's on the last date
+FAULTS = {"a lost store": (LOST, "if (!(e == 0u && i == N)) { w[e] = y; } } }"), "a wrong path": ("(1.0 - w) * W[a + o.y] + w", "(1.0 - w) * W[a + o.y] + 0.9 * w"), "a poor rule": ("rhs[i - 1u] = v / G", "rhs[i - 1u] = 0.9 * v / G"),
+          "a wrong Gamma": ("select(y[3], y[2], e == j)", "select(y[3], 1.1 * y[2], e == j)"), "a wrong bound": ("U = max(U, SIGN * (flows + o.z - M))", "U = max(U, SIGN * (flows + o.z))")}
+ONLY_TWELVE = (LOST, "if (!(e == 0u && i == N && N == 12u)) { w[e] = y; } } }")    # a fault that the startup deck, of other dates, cannot meet
+
+
+def gpu(jobs, **how):
+    out = chrome.run(jobs, **how)
+    if not out["adapter"]:
+        assert not os.environ.get("OFINANCE_REQUIRE_GPU"), "no WebGPU adapter"
+        pytest.skip("no WebGPU adapter")
+    return out["results"]
+
+
+@pytest.mark.skipif(not chrome.find(), reason="needs Chrome")
+def test_the_startup_check_passes_a_sound_gpu_and_catches_a_faulty_one():
+    zero = {m: {"deck": f".model {m} r0=0 kappa=0.5 {more}sigma=0.03\n.mc paths=8192\nA 1 zcb T=5"} for m, more in {"vasicek": "theta=0.036 ", "hullwhite": ""}.items()}    # rates near zero, where a relative error says little
+    out = gpu({"sound": {"fault": ["", ""]}, **zero, **{k: {"fault": v} for k, v in FAULTS.items()}})
+    assert all("error" not in out[m] for m in zero), out
+    assert out["sound"]["said"] == "", out["sound"]
+    for name in FAULTS:
+        assert out[name].get("hit") and "float64" in out[name]["said"], (name, out[name])
+
+
+@pytest.mark.skipif(not chrome.find(), reason="needs Chrome")
+@pytest.mark.parametrize("fault,said", [(FAULTS["a lost store"], "WebGPU is off, because it failed its check against float64"), (ONLY_TWELVE, "of 512 paths replayed in float64 came out different")])
+def test_the_page_drops_a_faulty_gpu_and_says_so(fault, said):
+    decks = {k: SMALL + "X 1 " + leg for k, leg in {"twelve": "worstof-put K=100 T=1 ex=bermudan dates=12", "four": "worstof-put K=100 T=1 ex=bermudan dates=4"}.items()}
+    out = gpu({k: {"deck": t} for k, t in decks.items()}, page="fault.html", faults={"viewer/gpu_multiasset.mjs": fault})
+    everywhere = fault is not ONLY_TWELVE
+    for name, r in out.items():
+        assert f"{solve(decks[name])['PV']:.6g}"[:6] in r["table"]    # float64's price, or WebGPU's where that is sound
+        if everywhere or name == "twelve":
+            assert said in r["notices"] and "priced in float64 on the CPU" in r["notices"] and "several assets: float64 CPU" in r["ledger"], (name, r)
+            assert ("paths were drawn in float64" in r["notices"]) == everywhere
+        else:
+            assert "WebGPU" not in r["notices"] and "several assets: WebGPU" in r["ledger"], (name, r)
+
+
 @pytest.mark.skipif(not chrome.find(), reason="needs Chrome")
 def test_webgpu_gives_float64s_prices_bounds_and_greeks():
     decks = {k: SMALL + line(leg) for k, (leg, _, _) in LEGS.items() if k not in ("european_basket_call", "worst_call")}
     decks["eight"] = EIGHT.replace("65536", "8192") + "X 1 basket-put K=800 T=1 ex=bermudan dates=4\nR 1 range-accrual T=1 obs=16 dates=4 lo=60 hi=170 coupon=0.09 ex=bermudan"    # 16 dates and 8 assets: the longest array of motions a shader keeps
-    out = chrome.run({k: {"deck": t, "several": True} for k, t in decks.items()})
-    if not out["adapter"]:
-        assert not os.environ.get("OFINANCE_REQUIRE_GPU"), "no WebGPU adapter"
-        pytest.skip("no WebGPU adapter")
-    for name, r in out["results"].items():
+    for name, r in gpu({k: {"deck": t, "several": True} for k, t in decks.items()}).items():
         assert "error" not in r, (name, r)
         for leg in r["legs"].values():
             a, b = leg["gpu"], leg["cpu"]
