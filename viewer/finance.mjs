@@ -188,9 +188,9 @@ function jumpLaw(m, h, most) {
 
 function meanPayoff(g, x, h) {
   const phi = phiOf(g), lk = log(g.K), lo = x - h / 2, hi = x + h / 2;
-  if (g.kind === 'forward') return (exp(hi) - exp(lo)) / h - g.K;
+  if (g.kind === 'forward') return exp(x) - g.K;
   const a = phi > 0 ? max(lo, lk) : min(lo, lk), b = phi > 0 ? max(hi, lk) : min(hi, lk);
-  return g.kind.startsWith('digital') ? (b - a) / h : phi * (exp(b) - exp(a) - g.K * (b - a)) / h;
+  return g.kind.startsWith('digital') ? (b - a) / h : phi * ((exp(b) - exp(a)) / (2 * Math.sinh(h / 2) / h) - g.K * (b - a)) / h;    // e^x averaged over a cell, over e^x at its middle: divided out, so that a forward starts exact
 }
 
 // The value or a derivative at x0 of the cubic through the four nodes around it.
@@ -199,6 +199,19 @@ export function at(x, v, x0, h, d) {
   if (d === 2 && i >= 1 && abs(s - Math.round(s)) < 1e-6 && j < x.length - 1) return (v[j + 1] - 2 * v[j] + v[j - 1]) / (h * h);
   const [a, b, c, e] = [v[i], v[i + 1], v[i + 2], v[i + 3]], c1 = (-11 * a + 18 * b - 9 * c + 2 * e) / 6, c2 = (2 * a - 5 * b + 4 * c - e) / 2, c3 = (-a + 3 * b - 3 * c + e) / 6;
   return d === 0 ? a + s * (c1 + s * (c2 + s * c3)) : d === 1 ? (c1 + s * (2 * c2 + 3 * s * c3)) / h : (2 * c2 + 6 * s * c3) / (h * h);
+}
+
+// V, dV/dS and d2V/dS2 at log S = x0, from the cubic in S through the four nodes around it: exact for a value linear in S.
+function inLevel(x, v, x0, h) {
+  const i = min(max(Math.trunc((x0 - x[0]) / h + 1e-9) - 1, 0), x.length - 4), s = (x0 - x[i]) / h, j = i + Math.round(s), S = exp(x0);
+  if (abs(s - Math.round(s)) < 1e-6 && j > 0 && j < x.length - 1) {    // on a node: the scheme's own differences
+    const g = exp(h), up = v[j + 1] - v[j], dn = v[j] - v[j - 1], hu = S * (g - 1), hd = S * (1 - 1 / g);
+    return [v[j], (up * hd / hu + dn * hu / hd) / (hu + hd), 2 * (up / hu - dn / hd) / (hu + hd)];
+  }
+  const a = [0, 1, 2, 3].map(e => exp(x[i + e] - x0) - 1), c = [v[i], v[i + 1], v[i + 2], v[i + 3]];    // Newton's divided differences
+  for (let e = 1; e < 4; e++) for (let b = 3; b >= e; b--) c[b] = (c[b] - c[b - 1]) / (a[b] - a[b - e]);
+  const [p, q, w] = a;
+  return [c[0] - p * (c[1] - q * (c[2] - w * c[3])), (c[1] - (p + q) * c[2] + (p * q + p * w + q * w) * c[3]) / S, 2 * (c[2] - (p + q + w) * c[3]) / (S * S)];
 }
 
 // A knock-in is the vanilla less the knock-out; past the barrier it has become the vanilla.
@@ -214,20 +227,24 @@ const reachesZero = m => m.kind === 'cev' && m.beta < 0.99;
 const nearZero = (m, T) => { const nu = 0.5 / (1 - m.beta); return min(0, lgamma(nu + 1) + nu * log(m.sigma ** 2 * T / (2 * nu * nu))) - log(1e3); };
 // log S/S0 after `wide` standard moves up from x = log S/S0, in the coordinate where CEV's noise does not depend on S.
 const upper = (m, x, wide) => { const c = 1 - m.beta; return log(exp(c * x) + c * wide) / c; };
-// The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S: near zero
-// CEV is so fast that anything less would move the forward.
+// The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S, so the grid
+// keeps the forward.
 function levelDifferences(mu, a, h) {
   const g = exp(h), two = 2 * a / (g - 1 / g), one = (mu + a) / (g - 1 / g);
   return [two / (1 - 1 / g) - one, two / (g - 1) + one];
 }
 
+// The rate at which one step of the theta scheme shrinks by exactly e^(-rate dt), and its slope in rate.
+const fitted = (rate, dt, th) => { const e = exp(-rate * dt), w = th * e + 1 - th; return [(1 - e) / (w * dt), e / (w * w)]; };
+
+// Crank-Nicolson in log S. A value linear in S is solved exactly, so puts and calls keep their parity.
 export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   if (leg.barrier?.endsWith('in')) {
     const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
     const out = pde1d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nt, surface), van = pde1d(m, plain, nx, nt, surface);
     return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega', 'Rho', 'Theta']);
   }
-  const {r, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg); let n = nx;
+  const {r, q, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg); let n = nx;
   let wide = 6.5 * m.sigma * sqrt(T) + abs(m.r - m.q) * T;
   const jumpy = JUMPS.has(m.kind);
   if (m.kind === 'cev') wide *= 1.6; else if (jumpy) wide *= guide(m, T)() / m.sigma;
@@ -250,27 +267,31 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
     const {far, law, above, below} = jumpLaw(m, h, n), W = [zeros(N + 2 * far), zeros(N + 2 * far)], sums = correlator(law, N), grow = Float64Array.from({length: far + 1}, (_, i) => exp(i * h)), {lambda} = m;
     comp = above[0] * above[1] + below[0] * below[1] - 1; for (let i = -far; i <= far; i++) comp += law[i + far] * exp(i * h);    // of the weights themselves, so that the grid prices a forward exactly
     comp *= lambda;
-    jumped = (vs, end) => {    // lambda (E[V(x + J)] - V) for one or two V at once, continued past the ends as below
+    jumped = (vs, end) => {    // lambda (E[V(x + J)] - V) less its compensator's drift, for one or two V at once, continued past the ends as below: nothing for a V linear in S
       const ends = vs.map((v, e) => {
         const cu = (v[N - 1] - v[N - 2]) / (1 - 1 / g), cd = (v[1] - v[0]) / (g - 1), up = s => upB ? end : v[N - 1] + cu * (s - 1), dn = s => dnB ? end : v[0] + cd * (s - 1), to = W[e];
         to.set(v, far); for (let i = 1; i <= far; i++) { to[far - i] = dn(1 / grow[i]); to[far + N - 1 + i] = up(grow[i]); }
         return [up, dn];
       }), near = sums(W[0], vs[1] && W[1]);
-      return vs.map((v, e) => { const [up, dn] = ends[e]; return Float64Array.from({length: N}, (_, i) => lambda * (near[e][i] + above[0] * up(S[i + 1] * above[1] / S[N]) + below[0] * dn(S[i + 1] * below[1] / S[1]) - v[i])); });
+      return vs.map((v, e) => { const [up, dn] = ends[e]; return Float64Array.from({length: N}, (_, i) => lambda * (near[e][i] + above[0] * up(S[i + 1] * above[1] / S[N]) + below[0] * dn(S[i + 1] * below[1] / S[1]) - v[i]) - comp * ((i < N - 1 ? v[i + 1] : up(g)) - (i ? v[i - 1] : dn(1 / g))) / (g - 1 / g)); });
     };
   }
-  const ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
-  for (let i = 0; i < N; i++) {
-    const [drift, mus, mur, a, as] = coefs(m, x[i + 1]), mu = drift - comp, h2 = h * h, set = (o, l, d, u) => { o[0][i] = l; o[1][i] = d; o[2][i] = u; };
-    const differ = (o, mu, a, r) => { if (zero) { const [down, up] = levelDifferences(mu, a, h); set(o, down, -down - up - r, up); } else set(o, a / h2 - mu / (2 * h), -2 * a / h2 - r, a / h2 + mu / (2 * h)); };
-    differ(ops[0], mu, a, r); differ(ops[1], mus, as, 0); differ(ops[2], mur, 0, 1);
-  }
-  for (const [l, d, u, b] of ops) {    // V is linear in S past the ends, or given at a barrier
-    if (upB) b[N - 1] = u[N - 1] * rebate; else { d[N - 1] += u[N - 1] * (1 + g); l[N - 1] -= u[N - 1] * g; }
-    if (dnB) b[0] = l[0] * rebate; else { d[0] += l[0] * (1 + 1 / g); u[0] -= l[0] / g; }
-    l[0] = u[N - 1] = 0;
-  }
-  const [A, ...dA] = ops, addTimes = (out, o, v, w, withB = true) => {
+  const law = Array.from({length: N}, (_, i) => coefs(m, x[i + 1])), byStep = new Map();
+  const operators = (dt, th) => {    // the operator with its rates fitted to this step, and its derivatives in sigma and r
+    const key = dt + ' ' + th; if (byStep.has(key)) return byStep.get(key);
+    const [rs, slope] = fitted(r, dt, th), [qs] = fitted(q, dt, th), ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
+    for (let i = 0; i < N; i++) {
+      const [mu, mus, mur, a, as] = law[i];
+      [[mu + (rs - r) - (qs - q), a, rs], [mus, as, 0], [mur * slope, 0, slope]].forEach(([mu, a, r], e) => { const [down, up] = levelDifferences(mu, a, h), o = ops[e]; o[0][i] = down; o[1][i] = -down - up - r; o[2][i] = up; });
+    }
+    for (const [l, d, u, b] of ops) {    // V is linear in S past the ends, or given at a barrier
+      if (upB) b[N - 1] = u[N - 1] * rebate; else { d[N - 1] += u[N - 1] * (1 + g); l[N - 1] -= u[N - 1] * g; }
+      if (dnB) b[0] = l[0] * rebate; else { d[0] += l[0] * (1 + 1 / g); u[0] -= l[0] / g; }
+      l[0] = u[N - 1] = 0;
+    }
+    byStep.set(key, ops); return ops;
+  };
+  const addTimes = (out, o, v, w, withB = true) => {
     for (let i = 0; i < N; i++) out[i] += w * (o[1][i] * v[i] + (withB ? o[3][i] : 0) + (i ? o[0][i] * v[i - 1] : 0) + (i < N - 1 ? o[2][i] * v[i + 1] : 0));
   };
   let V = Float64Array.from({length: N}, (_, i) => meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0)), tang = [zeros(N), zeros(N)];
@@ -286,7 +307,7 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   const keep = [[0, V]], boundary = [], l = zeros(N), d = zeros(N), u = zeros(N), L = zeros(N), Di = zeros(N), U = zeros(N), R = zeros(N), act = new Uint8Array(N);
   let tau = 0, before = null, since = 0;
   for (const [dt, th, exercise] of steps) {
-    const old = V, rhs = V.slice(), w = dt * th; let push = null;
+    const old = V, rhs = V.slice(), w = dt * th, [A, ...dA] = operators(dt, th); let push = null;
     if (jumpy) {    // the integral is explicit, at the middle of the step by extrapolation, so each step stays tridiagonal
       const now = [V, ...tang], c = before && th < 1 ? dt / 2 / since : 0, [mid, ...mids] = now.map((v, e) => c ? v.map((a, i) => a + c * (a - before[e][i])) : v); push = [...jumped([mid], rebate), ...jumped(mids, 0)];
       before = exercise ? null : now; since = dt; for (let i = 0; i < N; i++) rhs[i] += dt * push[0][i];
@@ -325,9 +346,9 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   const W = full(V, rebate), [vs, vr] = tang.map(t => full(t, 0));
   const leap = jumpy ? jumped([V], rebate)[0] : null, inner = x.subarray(1, n);
   const read = s => {
-    const y = log(s), [p, px, pxx] = [0, 1, 2].map(e => at(x, W, y, h, e)), [drift, , , a] = coefs(m, y), mu = drift - comp;
-    const o = {PV: p, Delta: px / s, Gamma: (pxx - px) / (s * s), Vega: at(x, vs, y, h, 0), Rho: at(x, vr, y, h, 0), Theta: -(a * pxx + mu * px - r * p) - (leap ? at(inner, leap, y, h, 0) : 0)};
-    if (american && phi * (s - K) >= p - 1e-10) o.Theta = 0;
+    const y = log(s), [PV, Delta, Gamma] = inLevel(x, W, y, h), a = coefs(m, y)[3];
+    const o = {PV, Delta, Gamma, Vega: inLevel(x, vs, y, h)[0], Rho: inLevel(x, vr, y, h)[0], Theta: -(a * s * s * Gamma + (r - q) * s * Delta - r * PV) - (leap ? at(inner, leap, y, h, 0) : 0)};
+    if (american && phi * (s - K) >= PV - 1e-10) o.Theta = 0;
     return o;
   };
   const out = {...read(S0)};
@@ -338,54 +359,76 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
 
 // --- finite differences, Heston. Arrays are [x index * (nv + 1) + v index]. ---
 
-export function pde2d(m, leg, nx = 440, nv = 80, nt = 100) {
+const HV = 0.5 + sqrt(3) / 6;
+// `fitted` for a step of pde2d: the rate at which it shrinks by exactly e^(-rate dt), and its slope in rate.
+function fittedSplit(rate, dt, damped) {
+  if (damped) return fitted(rate, dt, 1);
+  let z = -rate * dt, slope = 1; const e = exp(z), w = HV;
+  for (let i = 0; i < 20; i++) {    // Newton on the growth of a Hundsdorfer-Verwer step whose one eigenvalue is z / dt
+    const y = (1 + z - w * z) / (1 - w * z), dy = 1 / (1 - w * z) ** 2, grow = (1 + z + z / 2 * (y - 1) - w * z * y) / (1 - w * z);
+    slope = (1 + (y - 1) / 2 + z / 2 * dy - w * y - w * z * dy + w * grow) / (1 - w * z);
+    const step = (grow - e) / slope; z -= step; if (abs(step) < 1e-16) break;
+  }
+  return [-z / dt, e / slope];
+}
+
+// v0 lies on a node whose number is a multiple of unit. Rho is a formula in Delta where there is one, and else the derivative of
+// the scheme itself; that does not settle for an American option, which is solved again at two rates beside r.
+export function pde2d(m, leg, nx = 440, nv = 80, nt = 100, unit = 1, rhoToo = true) {
   if (leg.barrier?.endsWith('in')) {
     const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
-    const van = pde2d(m, plain, nx, nv, nt), out = pde2d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nv, nt);
-    return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega']);
+    const van = pde2d(m, plain, nx, nv, nt, unit, rhoToo), out = pde2d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nv, nt, unit, rhoToo);
+    return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega', 'Theta', ...(rhoToo ? ['Rho'] : [])]);
   }
   const {r, q, S0, v0, kappa, theta, xi, rho} = m, {T, K} = leg, x0 = log(S0), vbar = max(v0, theta), M = nv + 1, N = nx - 1, phi = phiOf(leg);
   const wide = 5 * sqrt(vbar * T) + 1.5 * xi * T * sqrt(vbar) + 0.1, upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', reb = leg.rebate ?? 0;
   let lo = dnB ? log(leg.B) : min(x0, log(K)) - wide; const hi = upB ? log(leg.B) : max(x0, log(K)) + wide, h = (hi - lo) / nx, g = exp(h);
   if (!upB && !dnB) lo += x0 - (lo + Math.round((x0 - lo) / h) * h);
   const x = Float64Array.from({length: nx + 1}, (_, i) => lo + h * i), tm = min(T, 1 / kappa);
-  const vmax = vbar + 9 * xi * sqrt(vbar * tm) + 4 * xi * xi * tm, c = v0 / 2, zm = Math.asinh(vmax / c), z0 = Math.asinh(v0 / c), j0 = Math.round(z0 / (zm / nv));
+  const vmax = vbar + 9 * xi * sqrt(vbar * tm) + 4 * xi * xi * tm, c = v0 / 2, zm = Math.asinh(vmax / c), z0 = Math.asinh(v0 / c), j0 = max(1, Math.round(z0 / (unit * zm / nv))) * unit;
   const v = Float64Array.from({length: M}, (_, j) => c * Math.sinh(zm * j / nv * z0 / (zm * j0 / nv)));
-  const l1 = zeros(M), d1 = zeros(M), u1 = zeros(M), l2 = zeros(M), d2 = zeros(M), u2 = zeros(M), dl = zeros(M), dd = zeros(M), du = zeros(M);
+  const l2 = zeros(M), d2 = zeros(M), u2 = zeros(M), dl = zeros(M), dd = zeros(M), du = zeros(M);
   for (let j = 0; j < M; j++) {
-    const [mu, , , a] = k.logx_gbm(1, r, q, sqrt(max(v[j], 1e-14)));
-    l1[j] = a / (h * h) - mu / (2 * h); d1[j] = -2 * a / (h * h) - r / 2; u1[j] = a / (h * h) + mu / (2 * h);
     const [mv, av] = k.var_gen(v[j], kappa, theta, xi), hm = v[j] - v[j - 1], hp = v[j + 1] - v[j];
-    if (j === 0) { d2[j] = -mv / hp - r / 2; u2[j] = mv / hp; } else if (j === nv) { l2[j] = -mv / hm; d2[j] = mv / hm - r / 2; } else {
+    if (j === 0) { d2[j] = -mv / hp; u2[j] = mv / hp; } else if (j === nv) { l2[j] = -mv / hm; d2[j] = mv / hm; } else {
       dl[j] = -hp / (hm * (hm + hp)); dd[j] = (hp - hm) / (hm * hp); du[j] = hm / (hp * (hm + hp));
-      l2[j] = 2 * av / (hm * (hm + hp)) + mv * dl[j]; d2[j] = -2 * av / (hm * hp) + mv * dd[j] - r / 2; u2[j] = 2 * av / (hp * (hm + hp)) + mv * du[j];
-      if (l2[j] < 0 && v[j] > theta) { l2[j] = 2 * av / (hm * (hm + hp)) - mv / hm; d2[j] = -2 * av / (hm * hp) + mv / hm - r / 2; u2[j] = 2 * av / (hp * (hm + hp)); }
+      l2[j] = 2 * av / (hm * (hm + hp)) + mv * dl[j]; d2[j] = -2 * av / (hm * hp) + mv * dd[j]; u2[j] = 2 * av / (hp * (hm + hp)) + mv * du[j];
+      if (l2[j] < 0 && v[j] > theta) { l2[j] = 2 * av / (hm * (hm + hp)) - mv / hm; d2[j] = -2 * av / (hm * hp) + mv / hm; u2[j] = 2 * av / (hp * (hm + hp)); }
     }
   }
-  const size = N * M, P = zeros(size + 2 * M);    // V with a row past each end: linear in S there, or the rebate at a barrier
-  const pad = V => {
+  const law = Array.from(v, a => k.logx_gbm(1, r, q, sqrt(max(a, 1e-14))));
+  // Along x, which has all the drift and discounting: every v has its own [below, at, above], fitted to a step of dt. And its slope in r.
+  const operators = (dt, damped) => {
+    const [rs, slope] = fittedSplit(r, dt, damped), [qs] = fittedSplit(q, dt, damped), op = {l: zeros(M), d: zeros(M), u: zeros(M)}, up = {l: zeros(M), d: zeros(M), u: zeros(M)};
+    const set = (o, j, mu, a, r) => { const [down, rise] = levelDifferences(mu, a, h); o.l[j] = down; o.d[j] = -down - rise - r; o.u[j] = rise; };
+    for (let j = 0; j < M; j++) { const [mu, , , a] = law[j]; set(op, j, mu + (rs - r) - (qs - q), a, rs); set(up, j, slope, 0, slope); }
+    return [op, up];
+  };
+  const size = N * M, P = zeros(size + 2 * M);    // V with a row past each end: linear in S there, or `end` at a barrier
+  const pad = (V, end) => {
     P.set(V, M);
-    for (let j = 0, e = size + M; j < M; j++) { P[j] = dnB ? reb : V[j] * (1 + 1 / g) - V[M + j] / g; P[e + j] = upB ? reb : V[size - M + j] * (1 + g) - V[size - 2 * M + j] * g; }
+    for (let j = 0, e = size + M; j < M; j++) { P[j] = dnB ? end : V[j] * (1 + 1 / g) - V[M + j] / g; P[e + j] = upB ? end : V[size - M + j] * (1 + g) - V[size - 2 * M + j] * g; }
     return P;
   };
   const mixed = v.map(a => rho * xi * a);
-  const split = (V, [f0, f1, f2]) => {    // the mixed derivative, the x part and the v part of the generator
-    pad(V);
+  const split = (V, end, op, [f0, f1, f2]) => {    // the mixed derivative, the x part and the v part of the generator
+    pad(V, end);
     for (let i = 0; i < N; i++) for (let j = 0, p = i * M; j < M; j++, p++) {
       const at0 = P[p + M], dn = P[p], up = P[p + 2 * M];
       f0[p] = j && j < nv ? mixed[j] * (dl[j] * ((P[p + 2 * M - 1] - P[p - 1]) / (2 * h)) + dd[j] * ((up - dn) / (2 * h)) + du[j] * ((P[p + 2 * M + 1] - P[p + 1]) / (2 * h))) : 0;
-      f1[p] = d1[j] * at0 + l1[j] * dn + u1[j] * up;
+      f1[p] = op.d[j] * at0 + op.l[j] * dn + op.u[j] * up;
       f2[p] = d2[j] * at0 + (j ? l2[j] * P[p + M - 1] : 0) + (j < nv ? u2[j] * P[p + M + 1] : 0);
     }
   };
+  const alongX = (V, end, op, out) => { pad(V, end); for (let i = 0; i < N; i++) for (let j = 0, p = i * M; j < M; j++, p++) out[p] = op.d[j] * P[p + M] + op.l[j] * P[p] + op.u[j] * P[p + 2 * M]; return out; };
   const cp = zeros(size), c2 = zeros(M), wd = zeros(M), e1 = zeros(M);
-  const solve1 = (R, w) => {    // along x, every v at once, in place
+  const solve1 = (R, w, op, end) => {    // along x, every v at once, in place
     for (let i = 0; i < N; i++) {
       const first = i === 0, last = i === N - 1;
       for (let j = 0, p = i * M; j < M; j++, p++) {
-        let l = -w * l1[j], d = 1 - w * d1[j], u = -w * u1[j], b = R[p];
-        if (last) { if (upB) b -= u * reb; else { d += u * (1 + g); l -= u * g; } u = 0; }
-        if (first) { if (dnB) b -= l * reb; else { d += l * (1 + 1 / g); u -= l / g; } R[p] = b / d; } else { d -= l * cp[p - M]; R[p] = (b - l * R[p - M]) / d; }
+        let l = -w * op.l[j], d = 1 - w * op.d[j], u = -w * op.u[j], b = R[p];
+        if (last) { if (upB) b -= u * end; else { d += u * (1 + g); l -= u * g; } u = 0; }
+        if (first) { if (dnB) b -= l * end; else { d += l * (1 + 1 / g); u -= l / g; } R[p] = b / d; } else { d -= l * cp[p - M]; R[p] = (b - l * R[p - M]) / d; }
         cp[p] = u / d;
       }
     }
@@ -401,29 +444,57 @@ export function pde2d(m, leg, nx = 440, nv = 80, nt = 100) {
     }
     return R;
   };
-  let V = zeros(size);
+  const V = zeros(size);
   for (let i = 0; i < N; i++) V.fill(meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0), i * M, (i + 1) * M);
-  if (leg.ex === 'bermudan') nt = Math.ceil(nt / leg.dates) * leg.dates;
-  const dt = T / nt, th = 0.5 + sqrt(3) / 6, f = [0, 1, 2].map(() => zeros(size)), e = [0, 1, 2].map(() => zeros(size)), y0 = zeros(size), R = zeros(size), [f0, f1, f2] = f, [g0, g1, g2] = e;
-  for (let s = 0; s < nt; s++) {
-    if (s < 2) for (let half = 0; half < 2; half++) { split(V, f); for (let p = 0; p < size; p++) V[p] += dt / 2 * f0[p]; solve2(solve1(V, dt / 2), dt / 2); }
-    else {
-      const w = th * dt; split(V, f);
-      for (let p = 0; p < size; p++) { y0[p] = V[p] + dt * (f0[p] + f1[p] + f2[p]); R[p] = y0[p] - w * f1[p]; }
-      solve1(R, w); for (let p = 0; p < size; p++) R[p] -= w * f2[p];
-      split(solve2(R, w), e);
+  const american = leg.ex === 'american', dates = leg.ex === 'bermudan' ? leg.dates : 1, formula = leg.ex === 'european' && !upB && !dnB, slopes = rhoToo && !formula && !american;    // formula: V = e^(-rT) E[phi(S_T)], whose slope in r is T (S Delta - V)
+  // steps that grow from expiry, and from every exercise date, on: the kinks there would otherwise cost an order of accuracy
+  const n = dates > 1 || leg.ex === 'bermudan' ? max(2, Math.round(nt / dates)) : nt, when = Array.from({length: n + 1}, (_, i) => T / dates * (i / n) ** 2), three = () => [zeros(size), zeros(size), zeros(size)];
+  const f = three(), e = three(), y0 = zeros(size), R = zeros(size), [f0, f1, f2] = f, [g0, g1, g2] = e, held = american ? zeros(size) : null;    // held: what holding on loses per unit of time where it is exercised
+  const dV = zeros(size), [df, de, dy0, dR, U0, U1, U2, U3] = slopes ? [three(), three(), ...Array.from({length: 6}, () => zeros(size))] : [];
+  for (let s = 0; s < n * dates; s++) {
+    const dt = when[s % n + 1] - when[s % n], w = HV * dt;
+    if (s % n < 2) {
+      const [op, up] = operators(dt / 2, true);
+      for (let half = 0; half < 2; half++) {
+        split(V, reb, op, f); for (let p = 0; p < size; p++) V[p] += dt / 2 * (f0[p] + (held ? held[p] : 0)); solve1(V, dt / 2, op, reb);
+        if (slopes) { split(dV, 0, op, df); alongX(V, reb, up, U1); for (let p = 0; p < size; p++) dV[p] += dt / 2 * (df[0][p] + U1[p]); solve2(solve1(dV, dt / 2, op, 0), dt / 2); }
+        solve2(V, dt / 2);
+      }
+    } else {
+      const [op, up] = operators(dt, false); split(V, reb, op, f);
+      if (slopes) alongX(V, reb, up, U0);
+      for (let p = 0; p < size; p++) { y0[p] = V[p] + dt * (f0[p] + f1[p] + f2[p] + (held ? held[p] : 0)); R[p] = y0[p] - w * f1[p]; }
+      solve1(R, w, op, reb); if (slopes) alongX(R, reb, up, U1);
+      for (let p = 0; p < size; p++) R[p] -= w * f2[p];
+      split(solve2(R, w), reb, op, e); if (slopes) alongX(R, reb, up, U2);
       for (let p = 0; p < size; p++) V[p] = y0[p] + dt / 2 * (g0[p] + g1[p] + g2[p] - f0[p] - f1[p] - f2[p]) - w * g1[p];
-      solve1(V, w); for (let p = 0; p < size; p++) V[p] -= w * g2[p];
+      solve1(V, w, op, reb);
+      if (slopes) {    // the same step, differentiated in r
+        alongX(V, reb, up, U3); split(dV, 0, op, df); const [a0, a1, a2] = df, [b0, b1, b2] = de;
+        for (let p = 0; p < size; p++) { a1[p] += U0[p]; dy0[p] = dV[p] + dt * (a0[p] + a1[p] + a2[p]); dR[p] = dy0[p] - w * a1[p] + w * U1[p]; }
+        solve1(dR, w, op, 0); for (let p = 0; p < size; p++) dR[p] -= w * a2[p];
+        split(solve2(dR, w), 0, op, de);
+        for (let p = 0; p < size; p++) { b1[p] += U2[p]; dV[p] = dy0[p] + dt / 2 * (b0[p] + b1[p] + b2[p] - a0[p] - a1[p] - a2[p]) - w * b1[p] + w * U3[p]; }
+        solve1(dV, w, op, 0); for (let p = 0; p < size; p++) dV[p] -= w * b2[p];
+        solve2(dV, w);
+      }
+      for (let p = 0; p < size; p++) V[p] -= w * g2[p];
       solve2(V, w);
     }
-    if (leg.ex === 'american' || (leg.ex === 'bermudan' && (s + 1) % (nt / leg.dates) === 0 && s + 1 < nt))
-      for (let i = 0; i < N; i++) { const e = phi * (exp(x[i + 1]) - K); for (let j = 0; j < M; j++) if (V[i * M + j] < e) V[i * M + j] = e; }
+    if (american || (s % n === n - 1 && s + 1 < n * dates)) for (let i = 0, p = 0; i < N; i++) {
+      const pay = phi * (exp(x[i + 1]) - K);
+      for (let j = 0; j < M; j++, p++) if (american) { const free = V[p] - dt * held[p]; if (free < pay) { held[p] += (pay - V[p]) / dt; V[p] = pay; } else { held[p] = 0; V[p] = free; } } else if (V[p] < pay) { V[p] = pay; dV[p] = 0; }
+    }
   }
-  pad(V);
-  const row = [-1, 0, 1].map(e => Float64Array.from({length: nx + 1}, (_, i) => P[i * M + j0 + e]));
+  const [op] = operators(1, true), across = zeros(N), column = (W, e) => Float64Array.from({length: nx + 1}, (_, i) => W[i * M + j0 + e]);
+  split(V, reb, op, f); for (let i = 0; i < N; i++) across[i] = f0[i * M + j0] + f2[i * M + j0];
+  const row = [-1, 0, 1].map(e => column(P, e)), inner = x.subarray(1, nx), slope = slopes ? column(pad(dV, 0), 0) : null, inV = row[1].map((a, i) => dl[j0] * row[0][i] + dd[j0] * a + du[j0] * row[2][i]);
+  const beside = american && rhoToo ? [1e-3, -1e-3].map(e => pde2d({...m, r: r + e}, leg, nx, nv, nt, unit, false).read) : null;
   const read = s => {
-    const y = log(s), [p, px, pxx] = [0, 1, 2].map(e => at(x, row[1], y, h, e));
-    return {PV: p, Delta: px / s, Gamma: (pxx - px) / (s * s), Vega: 2 * sqrt(v0) * (dl[j0] * at(x, row[0], y, h, 0) + dd[j0] * p + du[j0] * at(x, row[2], y, h, 0))};
+    const y = log(s), [PV, Delta, Gamma] = inLevel(x, row[1], y, h), o = {PV, Delta, Gamma, Vega: 2 * sqrt(v0) * inLevel(x, inV, y, h)[0]};
+    if (formula) o.Rho = T * (s * Delta - PV); else if (slope) o.Rho = inLevel(x, slope, y, h)[0]; else if (beside) o.Rho = (beside[0](s).PV - beside[1](s).PV) / 2e-3;
+    o.Theta = american && phi * (s - K) >= PV - 1e-10 ? 0 : -(inLevel(inner, across, y, h)[0] + v0 / 2 * s * s * Gamma + (r - q) * s * Delta - r * PV);
+    return o;
   };
   return {...read(S0), read};
 }
@@ -471,11 +542,27 @@ export function pdeRates(m, leg, nx = 800, nt = 400, upto = 0) {
   return {...read(x0), read};
 }
 
+// solve on a grid and on one twice as coarse: both errors are second order, so 4/3 of the one less 1/3 of the other has neither.
+// Anything but a number is the finer grid's.
+function twoGrids(solve, ...grid) {
+  const half = grid.map(n => Math.ceil(n / 2)), fine = solve(...half.map(n => 2 * n), 2), coarse = solve(...half, 1);
+  const both = (a, b) => Object.fromEntries(Object.entries(a).map(([n, v]) => [n, typeof v === 'number' ? (4 * v - b[n]) / 3 : v]));
+  return {...both(fine, coarse), read: s => both(fine.read(s), coarse.read(s)), ...(fine.plain && {plain: s => both(fine.plain(s), coarse.plain(s))})};
+}
+
+// Finer where an option in the money is knocked out, so that its value jumps to the rebate along the barrier, and the correlation
+// makes the variance fall on the way there, so that the jump stays sharp.
+function hestonGrid(m, g) {
+  const phi = phiOf(g), alive = g.barrier && (g.kind.startsWith('digital') || phi * (g.B - g.K) > 0) && g.barrier[0] === (phi > 0 ? 'u' : 'd') && phi * m.rho < 0;
+  return alive ? [880, 120, 200] : [440, 80, 100];
+}
+
+// `surface`: one grid only, with the whole solution.
 export function pde(m, g, o = DEFAULTS.pde, surface = false) {
   if (RATES.has(m.kind)) return pdeRates(m, g, Math.trunc(o.nx), Math.trunc(o.nt));
   if (!VANILLA.has(g.kind)) return null;
-  if (LINE.has(m.kind)) return pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), surface);
-  return m.kind === 'heston' && g.kind !== 'forward' ? pde2d(m, g) : null;
+  if (LINE.has(m.kind)) return surface ? pde1d(m, g, Math.trunc(o.nx), Math.trunc(o.nt), true) : twoGrids((nx, nt) => pde1d(m, g, nx, nt), Math.trunc(o.nx), Math.trunc(o.nt));
+  return m.kind === 'heston' && g.kind !== 'forward' ? surface ? pde2d(m, g, 440, 80, 100, 1, false) : twoGrids((...grid) => pde2d(m, g, ...grid), ...hestonGrid(m, g)) : null;
 }
 
 // --- the forward equation ---
@@ -1409,7 +1496,7 @@ export const DRAG = {nx: 400, nt: 100, heston: [160, 30, 25], points: 81, simula
 export function frame(deck, memo = new Map(), round = undefined) {
   const {model: m, assets, corr} = deck, now = new Map(), legs = {};
   const keep = (key, make) => { const v = now.get(key) ?? memo.get(key) ?? make(); now.set(key, v); return v; };
-  const solve = ({name, qty, ...law}) => keep(JSON.stringify(['solution', m, law]), () => m.kind === 'heston' ? pde2d(m, law, ...DRAG.heston) : pde(m, law, DRAG, true));
+  const solve = ({name, qty, ...law}) => keep(JSON.stringify(['solution', m, law]), () => m.kind === 'heston' ? pde2d(m, law, ...DRAG.heston, 1, false) : pde(m, law, DRAG, true));
   for (const g of deck.legs) {
     const best = closed(m, g, assets, corr) ?? (RATES.has(m.kind) ? solve(g) : VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston') ? solve(g).read(m.S0) : null);
     if (best) legs[g.name] = best;

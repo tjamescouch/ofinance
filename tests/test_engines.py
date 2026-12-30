@@ -36,11 +36,43 @@ def test_put_call_parity_of_closed_forms(model):
         assert legs["C"]["closed"][name] - legs["P"]["closed"][name] == pytest.approx(want[name], abs=1e-10), name
 
 
-@pytest.mark.parametrize("model", ["gbm", "cev", "merton", "kou"])
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton", "kou"])
 def test_put_call_parity_of_the_pde(model):
-    legs = book(MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\nF 1 forward K=95 T=1\n.mc paths=1024 steps=8")["legs"]
-    for name in PRIMARY:
-        assert legs["C"]["pde"][name] - legs["P"]["pde"][name] == pytest.approx(legs["F"]["pde"][name], abs=1e-10), name
+    text = MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\n.mc paths=1024 steps=8"
+    m = f.parse(text)["model"]
+    S, D, DK = m["S0"], math.exp(-m["q"]), 95 * math.exp(-m["r"])
+    want = {"PV": S * D - DK, "Delta": D, "Gamma": 0, "Vega": 0, "Theta": m["q"] * S * D - m["r"] * DK, "Rho": DK}
+    for legs in (book(text)["legs"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]):
+        for name in want:
+            assert legs["C"]["pde"][name] - legs["P"]["pde"][name] == pytest.approx(want[name], abs=1e-10), name
+
+
+# PV and Theta by `two_grids(pde2d, 1760, 160, 600)`, Theta from its PV at T +- 0.005: too slow to solve here
+HESTON_FINE = [
+    ("put K=100 T=1 ex=american", 6.83376, -3.1572),
+    ("put K=100 T=1 barrier=down-in B=85", 6.26647, -3.2989),
+    ("digital-call K=100 T=1", 0.58272, 0.0211),
+    ("call K=100 T=1 barrier=up-out B=130 rebate=2", 6.36360, 0.4675),
+    ("call K=100 T=1 barrier=up-out B=115", 1.41817, 1.6964),
+    ("call K=100 T=2 barrier=up-out B=150", 9.73561, 0.7509),
+]
+
+
+@pytest.mark.parametrize("leg, pv, theta", HESTON_FINE)
+def test_heston_pde_against_a_much_finer_grid(leg, pv, theta):
+    text = MODELS["heston"] + "A 1 " + leg
+    deck = f.parse(text)
+    for got in (f.pde(deck["model"], deck["legs"][0]), js.run({"x": {"do": "price", "deck": text + "\n.mc paths=512 steps=4"}})["x"]["legs"]["A"]["pde"]):
+        assert got["PV"] == pytest.approx(pv, abs=1e-3)
+        assert got["Theta"] == pytest.approx(theta, abs=5e-3)
+
+
+@pytest.mark.parametrize("leg", [*(leg for leg, *_ in HESTON_FINE[:4]), "put K=100 T=1 ex=bermudan dates=4"])
+def test_heston_rho_is_what_revaluing_gives(leg):
+    deck = f.parse(MODELS["heston"] + "A 1 " + leg)
+    m, g = deck["model"], deck["legs"][0]
+    up, dn = (f.pde(m | {"r": m["r"] + e}, g)["PV"] for e in (1e-3, -1e-3))
+    assert f.pde(m, g)["Rho"] == pytest.approx((up - dn) / 2e-3, rel=3e-3)
 
 
 @pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton", "kou"])
@@ -178,7 +210,7 @@ def test_the_jump_pde_against_fourier(model, T):
     for leg, r in got.items():
         for name, want in r["closed"].items():
             if name in r["pde"]:
-                assert r["pde"][name] == pytest.approx(want, rel=5e-4, abs=5e-4), (leg, name)
+                assert r["pde"][name] == pytest.approx(want, rel=0 if name == "PV" else 5e-4, abs=5e-4), (leg, name)
 
 
 @pytest.mark.parametrize("model", ["merton", "kou"])

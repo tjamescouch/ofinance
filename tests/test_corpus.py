@@ -33,7 +33,7 @@ def test_against_quantlib(family, part):
                         assert got["closed"][name] == pytest.approx(want[name], rel=1e-7, abs=1e-10), f"{name}: {where}"
                 if got["pde"]:
                     tol = 1e-3 if family == "heston" else 5e-4
-                    assert abs(got["pde"]["PV"] - pv) < tol * max(pv, 1), where
+                    assert abs(got["pde"]["PV"] - pv) < tol, where
                 if "PV" in got["mc"]:
                     se = (got["mc"]["se"] ** 2 + want.get("se", 0) ** 2) ** 0.5
                     if family == "american":    # it exercises on 50 dates only, by a fitted rule that can lose value but never add any

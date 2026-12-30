@@ -463,9 +463,10 @@ def mean_payoff(leg: dict, x: np.ndarray, h: float) -> np.ndarray:
     a, b = (np.clip(lo, lk, None), np.clip(hi, lk, None)) if phi > 0 else (np.clip(lo, None, lk), np.clip(hi, None, lk))
     if leg["kind"].startswith("digital"):
         return (b - a) / h
+    level = 2 * math.sinh(h / 2) / h    # e^x averaged over a cell, over e^x at its middle: divided out, so that a forward starts exact
     if leg["kind"] == "forward":
-        return (np.exp(hi) - np.exp(lo)) / h - leg["K"]
-    return phi * ((np.exp(b) - np.exp(a)) - leg["K"] * (b - a)) / h
+        return np.exp(x) - leg["K"]
+    return phi * ((np.exp(b) - np.exp(a)) / level - leg["K"] * (b - a)) / h
 
 
 def near_zero(m: dict, T: float) -> float:
@@ -481,15 +482,23 @@ def upper(m: dict, x: float, wide: float) -> float:
 
 
 def level_differences(mu: np.ndarray, a: np.ndarray, h: float) -> tuple[np.ndarray, np.ndarray]:
-    """The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S: near zero
-    CEV is so fast that anything less would move the forward."""
+    """The rates down and up a grid of log S, for differences taken in S itself. They are exact for a value linear in S, so the
+    grid keeps the forward."""
     g = math.exp(h)
     two, one = 2 * a / (g - 1 / g), (mu + a) / (g - 1 / g)
     return two / (1 - 1 / g) - one, two / (g - 1) + one
 
 
+def fitted(rate: float, dt: float, th: float) -> tuple[float, float]:
+    """The rate at which one step of the theta scheme shrinks by exactly e^(-rate dt), and its slope in rate."""
+    e = math.exp(-rate * dt)
+    w = th * e + 1 - th
+    return (1 - e) / (w * dt), e / (w * w)
+
+
 def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = False) -> dict:
-    """Crank-Nicolson for the Feynman-Kac equation in log S, after Rannacher's four damping half-steps.
+    """Crank-Nicolson for the Feynman-Kac equation in log S, after Rannacher's four damping half-steps. A value linear in S is
+    solved exactly, so puts and calls keep their parity.
 
     Vega and Rho are the derivative of the scheme itself, carried along with the price. An American option solves each
     step's complementarity problem exactly, by policy iteration."""
@@ -528,19 +537,16 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     x = lo + h * np.arange(n + 1)
     S = np.exp(x)
     mu, mus, mur, a, as_ = coefs(m, x)
-    if jumpy:    # the compensator of the weights themselves, so that the grid prices a forward exactly
+    g = math.exp(h)
+    if jumpy:
         law, above, below = jump_law(m, h, n)
         far = len(law) // 2
-        mu = mu - m["lambda"] * (law @ np.exp(h * np.arange(-far, far + 1)) + above[0] * above[1] + below[0] * below[1] - 1)
-    g = math.exp(h)
+        # of the weights themselves, so that the grid prices a forward exactly
+        comp = m["lambda"] * (law @ np.exp(h * np.arange(-far, far + 1)) + above[0] * above[1] + below[0] * below[1] - 1)
 
     def differences(mu, a, r):
-        if reaches_zero(m):
-            down, up = level_differences(mu, a, h)
-            return down, -down - up - r, up
-        return a / h**2 - mu / (2 * h), -2 * a / h**2 - r, a / h**2 + mu / (2 * h)
-    sub, dia, sup = differences(mu, a, r)
-    d_ops = [differences(mus, as_, 0.0), differences(mur, 0.0 * a, np.ones(n + 1))]
+        down, up = level_differences(mu, a, h)
+        return down, -down - up - r, up
     rebate = leg.get("rebate", 0.0)
 
     def close(op, value_up, value_dn):
@@ -566,15 +572,24 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         return out
 
     def jumped(v, up, dn):
-        """lambda (E[V(x + J)] - V), with V continued past the ends as `close` does."""
+        """lambda (E[V(x + J)] - V) less its compensator's drift, with V continued past the ends as `close` does: nothing for a V
+        linear in S."""
         past_up = lambda s: up + 0 * s if up_b else v[-1] + (v[-1] - v[-2]) * (s / S[n - 1] - 1) / (1 - 1 / g)
         past_dn = lambda s: dn + 0 * s if down_b else v[0] + (v[1] - v[0]) * (s / S[1] - 1) / (g - 1)
         out = np.arange(1, far + 1) * h
         near = np.convolve(np.r_[past_dn(S[1] * np.exp(-out[::-1])), v, past_up(S[n - 1] * np.exp(out))], law[::-1], "valid")
-        return m["lambda"] * (near + above[0] * past_up(S[1:n] * above[1]) + below[0] * past_dn(S[1:n] * below[1]) - v)
+        slope = (np.r_[v[1:], past_up(S[n])] - np.r_[past_dn(S[0]), v[:-1]]) / (g - 1 / g)
+        return m["lambda"] * (near + above[0] * past_up(S[1:n] * above[1]) + below[0] * past_dn(S[1:n] * below[1]) - v) - comp * slope
 
-    A = close((sub, dia, sup), rebate, rebate)
-    dA = [close(o, rebate, rebate) for o in d_ops]
+    by_step = {}
+
+    def operators(dt, th):
+        """The operator with its rates fitted to this step, and its derivatives in sigma and r."""
+        if (dt, th) not in by_step:
+            (rs, slope), (qs, _) = fitted(r, dt, th), fitted(m["q"], dt, th)
+            ops = (mu + (rs - r) - (qs - m["q"]), a, rs), (mus, as_, 0.0), (mur * slope, 0.0 * a, slope * np.ones(n + 1))
+            by_step[dt, th] = [close(differences(*o), rebate, rebate) for o in ops]
+        return by_step[dt, th]
     phi = phi_of(leg)
     intr = phi * (S - K) if leg["kind"] in ("call", "put") else None
     pay = mean_payoff(leg, x, h) - leg.get("less", 0.0)
@@ -594,6 +609,7 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     before, since, push = None, 0.0, [0.0, 0.0, 0.0]
     for dt, th, exercise in steps:
         old, old_t = V, tang
+        A, *dA = operators(dt, th)
         if jumpy:    # the integral is explicit, at the middle of the step by extrapolation, so each step stays tridiagonal
             now = [V, *tang]
             mid = now if before is None or th == 1 else [v + dt / 2 / since * (v - b) for v, b in zip(now, before)]
@@ -634,10 +650,10 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     full = lambda v, up, dn: np.r_[dn if down_b else v[0] * (1 + 1 / g) - v[1] / g, v, up if up_b else v[-1] * (1 + g) - v[-2] * g]
     V = full(V, rebate, rebate)
     vs, vr = (full(t, 0.0, 0.0) for t in tang)
-    p, px, pxx = (at(x, V, x0, h, d) for d in (0, 1, 2))
-    muS, aS = np.interp(x0, x, mu), np.interp(x0, x, a)
-    out = {"PV": p, "Delta": px / S0, "Gamma": (pxx - px) / S0**2, "Vega": at(x, vs, x0, h, 0), "Rho": at(x, vr, x0, h, 0),
-           "Theta": -float(aS * pxx + muS * px - r * p) - (at(x[1:n], jumped(V[1:n], rebate, rebate), x0, h, 0) if jumpy else 0.0)}
+    p, d1, d2 = in_level(x, V, x0, h)
+    aS = coefs(m, np.array([x0]))[3][0]
+    out = {"PV": p, "Delta": d1, "Gamma": d2, "Vega": in_level(x, vs, x0, h)[0], "Rho": in_level(x, vr, x0, h)[0],
+           "Theta": -float(aS * S0 * S0 * d2 + (r - m["q"]) * S0 * d1 - r * p) - (at(x[1:n], jumped(V[1:n], rebate, rebate), x0, h, 0) if jumpy else 0.0)}
     if ex == "american" and phi * (S0 - K) >= p - 1e-10:
         out["Theta"] = 0.0
     if surface:
@@ -645,6 +661,21 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     if bound:
         out["boundary"] = bound[::-1]
     return out
+
+
+def in_level(x, v, x0, h) -> tuple[float, float, float]:
+    """V, dV/dS and d2V/dS2 at log S = x0, from the cubic in S through the four nodes around it: exact for a value linear in S."""
+    i = min(max(int((x0 - x[0]) / h + 1e-9) - 1, 0), len(x) - 4)
+    s = (x0 - x[i]) / h
+    j = i + round(s)
+    if abs(s - round(s)) < 1e-6 and 0 < j < len(x) - 1:    # on a node: the scheme's own differences
+        up, dn, g = v[j + 1] - v[j], v[j] - v[j - 1], math.exp(h)
+        S = math.exp(x0)
+        hu, hd = S * (g - 1), S * (1 - 1 / g)
+        return float(v[j]), float((up * hd / hu + dn * hu / hd) / (hu + hd)), float(2 * (up / hu - dn / hd) / (hu + hd))
+    S = np.exp(x[i:i + 4] - x0)
+    c = np.linalg.solve(np.vander(S - 1, increasing=True), v[i:i + 4])
+    return float(c[0]), float(c[1] * math.exp(-x0)), float(2 * c[2] * math.exp(-2 * x0))
 
 
 def at(x, v, x0, h, d):
@@ -676,13 +707,37 @@ def thomas(l, d, u, b):
     return x
 
 
-def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100) -> dict:
-    """Heston on (log S, v) by Hundsdorfer-Verwer splitting, damped at the start by fully implicit half-steps."""
+HV = 0.5 + math.sqrt(3) / 6
+
+
+def fitted_split(rate: float, dt: float, damped: bool) -> tuple[float, float]:
+    """`fitted` for a step of pde2d: the rate at which it shrinks by exactly e^(-rate dt), and its slope in rate."""
+    if damped:
+        return fitted(rate, dt, 1.0)
+    z, e, w = -rate * dt, math.exp(-rate * dt), HV
+    for _ in range(20):    # Newton on the growth of a Hundsdorfer-Verwer step whose one eigenvalue is z / dt
+        y = (1 + z - w * z) / (1 - w * z)
+        dy = 1 / (1 - w * z) ** 2
+        top = 1 + z + z / 2 * (y - 1) - w * z * y
+        grow = top / (1 - w * z)
+        slope = (1 + (y - 1) / 2 + z / 2 * dy - w * y - w * z * dy + w * grow) / (1 - w * z)
+        step = (grow - e) / slope
+        z -= step
+        if abs(step) < 1e-16:
+            break
+    return -z / dt, e / slope
+
+
+def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100, unit: int = 1, rho_too: bool = True) -> dict:
+    """Heston on (log S, v) by Hundsdorfer-Verwer splitting, damped at the start by fully implicit half-steps.
+
+    v0 lies on a node whose number is a multiple of unit. Rho is a formula in Delta where there is one, and else the derivative
+    of the scheme itself; that does not settle for an American option, which is solved again at two rates beside r."""
     if leg.get("barrier", "").endswith("in"):
         plain = {a: v for a, v in leg.items() if a not in ("B", "barrier", "rebate")}
-        van = pde2d(m, plain, nx, nv, nt)
-        out = pde2d(m, {**leg, "barrier": leg["barrier"].replace("in", "out"), "rebate": 0.0, "less": leg.get("rebate", 0.0)}, nx, nv, nt)
-        return {n: van[n] - out[n] for n in van}
+        van = pde2d(m, plain, nx, nv, nt, unit, rho_too)
+        out = pde2d(m, {**leg, "barrier": leg["barrier"].replace("in", "out"), "rebate": 0.0, "less": leg.get("rebate", 0.0)}, nx, nv, nt, unit, rho_too)
+        return {n: van[n] - out[n] for n in van if n in out}
     r, q, S0, v0, T, K = m["r"], m["q"], m["S0"], m["v0"], leg["T"], leg["K"]
     kap, the, xi, rho = m["kappa"], m["theta"], m["xi"], m["rho"]
     x0, vbar = math.log(S0), max(v0, the)
@@ -699,56 +754,59 @@ def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100) -> dic
     vmax = vbar + 9 * xi * math.sqrt(vbar * min(T, 1 / kap)) + 4 * xi * xi * min(T, 1 / kap)
     c = v0 / 2
     z = np.linspace(0, math.asinh(vmax / c), nv + 1)
-    j0 = round(math.asinh(v0 / c) / z[1])
+    j0 = max(1, round(math.asinh(v0 / c) / z[unit])) * unit
     v = c * np.sinh(z * math.asinh(v0 / c) / z[j0])    # v0 on a node
     S, g, reb = np.exp(x), math.exp(h), leg.get("rebate", 0.0)
-    # x direction: every v has its own coefficients
+    # x direction, which has all the drift and discounting: every v has its own coefficients
     o = k.logx_gbm(1.0, r, q, np.sqrt(np.maximum(v, 1e-14)))
-    mu, a = o[0], o[3]
     ones = np.ones((nx - 1, 1))
-    l1, d1, u1 = (a / h**2 - mu / (2 * h)) * ones, (-2 * a / h**2 - r / 2) * ones, (a / h**2 + mu / (2 * h)) * ones
-    b1 = np.zeros((nx - 1, nv + 1))
-    if up_b:
-        b1[-1] = u1[-1] * reb
-    else:
-        d1[-1] += u1[-1] * (1 + g); l1[-1] -= u1[-1] * g
-    if down_b:
-        b1[0] = l1[0] * reb
-    else:
-        d1[0] += l1[0] * (1 + 1 / g); u1[0] -= l1[0] / g
-    l1[0] = u1[-1] = 0
+
+    def along(mu, a, r, reb):
+        down, up = level_differences(mu, a, h)
+        l, d, u, b = down * ones, (-down - up - r) * ones, up * ones, np.zeros((nx - 1, nv + 1))
+        if up_b:
+            b[-1] = u[-1] * reb
+        else:
+            d[-1] += u[-1] * (1 + g); l[-1] -= u[-1] * g
+        if down_b:
+            b[0] = l[0] * reb
+        else:
+            d[0] += l[0] * (1 + 1 / g); u[0] -= l[0] / g
+        l[0] = u[-1] = 0
+        return l, d, u, b
     # v direction
     mv, av = (np.broadcast_to(w, v.shape) for w in k.var_gen(v, kap, the, xi))
     hm, hp = np.diff(v, prepend=np.nan), np.diff(v, append=np.nan)
     dl, dd, du = -hp / (hm * (hm + hp)), (hp - hm) / (hm * hp), hm / (hp * (hm + hp))
     l2 = 2 * av / (hm * (hm + hp)) + mv * dl
-    d2 = -2 * av / (hm * hp) + mv * dd - r / 2
+    d2 = -2 * av / (hm * hp) + mv * dd
     u2 = 2 * av / (hp * (hm + hp)) + mv * du
     back = np.nonzero((l2 < 0) & (v > the))[0]    # upwind where the drift outruns the noise
     l2[back] = 2 * av[back] / (hm[back] * (hm[back] + hp[back])) - mv[back] / hm[back]
-    d2[back] = -2 * av[back] / (hm[back] * hp[back]) + mv[back] / hm[back] - r / 2
+    d2[back] = -2 * av[back] / (hm[back] * hp[back]) + mv[back] / hm[back]
     u2[back] = 2 * av[back] / (hp[back] * (hm[back] + hp[back]))
-    l2[0], d2[0], u2[0] = 0, -mv[0] / hp[0] - r / 2, mv[0] / hp[0]
-    l2[-1], d2[-1], u2[-1] = -mv[-1] / hm[-1], mv[-1] / hm[-1] - r / 2, 0
+    l2[0], d2[0], u2[0] = 0, -mv[0] / hp[0], mv[0] / hp[0]
+    l2[-1], d2[-1], u2[-1] = -mv[-1] / hm[-1], mv[-1] / hm[-1], 0
     l2, d2, u2 = (w[:, None] for w in (l2, d2, u2))
     cr = rho * xi * v[1:-1]
 
-    def full(V):
+    def full(V, reb):
         top = np.full((1, nv + 1), reb) if up_b else V[-1:] * (1 + g) - V[-2:-1] * g
         bot = np.full((1, nv + 1), reb) if down_b else V[:1] * (1 + 1 / g) - V[1:2] / g
         return np.vstack([bot, V, top])
 
-    def F0(V):
-        W = full(V)
+    def F0(V, reb):
+        W = full(V, reb)
         Vx = (W[2:] - W[:-2]) / (2 * h)
         out = np.zeros_like(V)
         out[:, 1:-1] = cr * (dl[1:-1] * Vx[:, :-2] + dd[1:-1] * Vx[:, 1:-1] + du[1:-1] * Vx[:, 2:])
         return out
 
-    def F1(V):
-        out = d1 * V + b1
-        out[1:] += l1[1:] * V[:-1]
-        out[:-1] += u1[:-1] * V[1:]
+    def F1(V, op):
+        l, d, u, b = op
+        out = d * V + b
+        out[1:] += l[1:] * V[:-1]
+        out[:-1] += u[:-1] * V[1:]
         return out
 
     def F2(V):
@@ -758,35 +816,76 @@ def pde2d(m: dict, leg: dict, nx: int = 440, nv: int = 80, nt: int = 100) -> dic
         out[:-1] += u2[:-1] * W[1:]
         return out.T
 
-    solve1 = lambda R, w: thomas(-w * l1, 1 - w * d1, -w * u1, R + w * b1)
+    solve1 = lambda R, w, op: thomas(-w * op[0], 1 - w * op[1], -w * op[2], R + w * op[3])
     solve2 = lambda R, w: thomas(-w * l2, 1 - w * d2, -w * u2, R.T).T
     pay = (mean_payoff(leg, x, h) - leg.get("less", 0.0))[1:nx, None] * np.ones(nv + 1)
     intr = (phi_of(leg) * (S - K))[1:nx, None] if leg["kind"] in ("call", "put") else None
     ex, nd = leg["ex"], int(leg.get("dates", 1))
-    V, dt = pay.copy(), T / nt
-    if ex == "bermudan":
-        nt = math.ceil(nt / nd) * nd
-        dt = T / nt
-    theta = 0.5 + math.sqrt(3) / 6
-    for i in range(nt):
-        if i < 2:
+    V = pay.copy()
+    formula = ex == "european" and "B" not in leg    # V = e^(-rT) E[phi(S_T)], whose slope in r is T (S Delta - V)
+    slopes = rho_too and not formula and ex != "american"
+    dV = np.zeros_like(V)
+
+    def operators(dt, damped):
+        (rs, slope), (qs, _) = fitted_split(r, dt, damped), fitted_split(q, dt, damped)
+        return along(o[0] + (rs - r) - (qs - q), o[3], rs, reb), along(slope * np.ones(nv + 1), 0.0, slope, reb)
+
+    # steps that grow from expiry, and from every exercise date, on: the kinks there would otherwise cost an order of accuracy
+    n = max(2, round(nt / nd)) if ex == "bermudan" else nt
+    grid = T / (nd if ex == "bermudan" else 1) * (np.arange(n + 1) / n) ** 2
+    held = np.zeros_like(V)    # what holding on loses per unit of time where an American option is exercised
+    for i in range(n * (nd if ex == "bermudan" else 1)):
+        dt = grid[i % n + 1] - grid[i % n]
+        w = HV * dt
+        if i % n < 2:
+            op, up = operators(dt / 2, True)
             for _ in range(2):
-                V = solve2(solve1(V + dt / 2 * F0(V), dt / 2), dt / 2)
+                V1 = solve1(V + dt / 2 * (F0(V, reb) + held), dt / 2, op)
+                if slopes:
+                    dV = solve2(solve1(dV + dt / 2 * (F0(dV, 0.0) + F1(V1, up)), dt / 2, (*op[:3], 0.0)), dt / 2)
+                V = solve2(V1, dt / 2)
         else:
-            w = theta * dt
-            f0, f1, f2 = F0(V), F1(V), F2(V)
-            y0 = V + dt * (f0 + f1 + f2)
-            y2 = solve2(solve1(y0 - w * f1, w) - w * f2, w)
-            g1, g2 = F1(y2), F2(y2)
-            z0 = y0 + dt / 2 * (F0(y2) + g1 + g2 - f0 - f1 - f2)
-            V = solve2(solve1(z0 - w * g1, w) - w * g2, w)
-        if ex == "american" or (ex == "bermudan" and (i + 1) % (nt // nd) == 0 and i + 1 < nt):
+            op, up = operators(dt, False)
+            f0, f1, f2 = F0(V, reb), F1(V, op), F2(V)
+            y0 = V + dt * (f0 + f1 + f2 + held)
+            y1 = solve1(y0 - w * f1, w, op)
+            y2 = solve2(y1 - w * f2, w)
+            g0, g1, g2 = F0(y2, reb), F1(y2, op), F2(y2)
+            z0 = y0 + dt / 2 * (g0 + g1 + g2 - f0 - f1 - f2)
+            z1 = solve1(z0 - w * g1, w, op)
+            if slopes:    # the same step, differentiated in r
+                flat = (*op[:3], 0.0)
+                e0, e1, e2 = F0(dV, 0.0), F1(dV, flat) + F1(V, up), F2(dV)
+                a0 = dV + dt * (e0 + e1 + e2)
+                a2 = solve2(solve1(a0 - w * e1 + w * F1(y1, up), w, flat) - w * e2, w)
+                h0, h1, h2 = F0(a2, 0.0), F1(a2, flat) + F1(y2, up), F2(a2)
+                b0 = a0 + dt / 2 * (h0 + h1 + h2 - e0 - e1 - e2)
+                dV = solve2(solve1(b0 - w * h1 + w * F1(z1, up), w, flat) - w * h2, w)
+            V = solve2(z1 - w * g2, w)
+        if ex == "american":
+            free = V - dt * held
+            stop = free < intr
+            held = np.where(stop, held + (intr - V) / dt, 0.0)
+            V = np.where(stop, intr, free)
+        elif ex == "bermudan" and i % n == n - 1 and i + 1 < n * nd:
+            dV = np.where(V < intr, 0.0, dV)
             V = np.maximum(V, intr)
-    W = full(V)
-    row = lambda j, d: at(x, W[:, j], x0, h, d)
-    dv = dl[j0] * row(j0 - 1, 0) + dd[j0] * row(j0, 0) + du[j0] * row(j0 + 1, 0)
-    p, px, pxx = row(j0, 0), row(j0, 1), row(j0, 2)
-    return {"PV": p, "Delta": px / S0, "Gamma": (pxx - px) / S0**2, "Vega": 2 * math.sqrt(v0) * dv}
+    W = full(V, reb)
+    p, d1, d2_ = in_level(x, W[:, j0], x0, h)
+    out = {"PV": p, "Delta": d1, "Gamma": d2_, "Vega": 2 * math.sqrt(v0) * in_level(x, dl[j0] * W[:, j0 - 1] + dd[j0] * W[:, j0] + du[j0] * W[:, j0 + 1], x0, h)[0]}
+    if formula:
+        out["Rho"] = T * (S0 * d1 - p)
+    elif slopes:
+        out["Rho"] = in_level(x, full(dV, 0.0)[:, j0], x0, h)[0]
+    elif rho_too:
+        up, dn = (pde2d({**m, "r": r + e}, leg, nx, nv, nt, unit, False)["PV"] for e in (1e-3, -1e-3))
+        out["Rho"] = (up - dn) / 2e-3
+    # Theta = -(L V - r V), with the generator read off the grid in v at v0 and off the cubic in S
+    across = F0(V, reb)[:, j0] + F2(V)[:, j0]
+    out["Theta"] = -float(in_level(x[1:nx], across, x0, h)[0] + v0 / 2 * S0 * S0 * d2_ + (r - q) * S0 * d1 - r * p)
+    if ex == "american" and phi_of(leg) * (S0 - K) >= p - 1e-10:
+        out["Theta"] = 0.0
+    return out
 
 
 # --- finite differences: short rates -----------------------------------------------------------------------------------------------------
@@ -854,6 +953,22 @@ def pde_rates(m: dict, leg: dict, nx: int = 800, nt: int = 400) -> dict:
     return out
 
 
+def two_grids(solve, *grid: int) -> dict:
+    """solve on a grid and on one twice as coarse: both errors are second order, so 4/3 of the one less 1/3 of the other has
+    neither. Anything but a number is the finer grid's."""
+    half = [math.ceil(n / 2) for n in grid]
+    fine, coarse = solve(*(2 * n for n in half), 2), solve(*half, 1)
+    return {n: (4 * v - coarse[n]) / 3 if isinstance(v, float) else v for n, v in fine.items()}
+
+
+def heston_grid(m: dict, leg: dict) -> tuple[int, int, int]:
+    """Finer where an option in the money is knocked out, so that its value jumps to the rebate along the barrier, and the
+    correlation makes the variance fall on the way there, so that the jump stays sharp."""
+    alive = "B" in leg and (leg["kind"].startswith("digital") or phi_of(leg) * (leg["B"] - leg["K"]) > 0) and leg["barrier"][0] == ("u" if phi_of(leg) > 0 else "d")
+    alive = alive and phi_of(leg) * m["rho"] < 0
+    return (880, 120, 200) if alive else (440, 80, 100)
+
+
 def pde(deck_or_model: dict, leg: dict, opts: dict | None = None) -> dict | None:
     m, o = deck_or_model, opts or DEFAULTS[".pde"]
     if m["kind"] in RATES:
@@ -861,9 +976,9 @@ def pde(deck_or_model: dict, leg: dict, opts: dict | None = None) -> dict | None
     if leg["kind"] not in VANILLA:
         return None
     if m["kind"] in ("gbm", "cev", "merton", "kou"):
-        return pde1d(m, leg, int(o["nx"]), int(o["nt"]))
+        return two_grids(lambda nx, nt, _: pde1d(m, leg, nx, nt), int(o["nx"]), int(o["nt"]))
     if m["kind"] == "heston" and leg["kind"] != "forward":
-        return pde2d(m, leg)
+        return two_grids(lambda *grid: pde2d(m, leg, *grid), *heston_grid(m, leg))
     return None
 
 

@@ -82,7 +82,7 @@ def american(g):
         d = int(g.integers(60, 500))
         K = near(g, S, s, d / 365)
         opt = ql.VanillaOption(ql.PlainVanillaPayoff(SIDE[side], K), ql.AmericanExercise(TODAY, TODAY + d))
-        legs[f"1 {side} K={K} T={d / 365!r} ex=american"] = priced(opt, ql.FdBlackScholesVanillaEngine(p, 1600, 1600, 4))
+        legs[f"1 {side} K={K} T={d / 365!r} ex=american"] = priced(opt, ql.QdFpAmericanEngine(p, ql.QdFpAmericanEngine.highPrecisionScheme()))    # good to 3e-5; a finite-difference engine on 1600 x 1600 is out by up to 1.3e-3
     return card, legs
 
 
