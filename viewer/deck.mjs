@@ -134,7 +134,8 @@ function check(deck, pairs) {
   }
   if (deck.mc.paths % 64 || deck.mc.paths > 2 ** 20) no('.mc: paths must be a multiple of 64, up to 1048576');
   if (deck.mc.steps > 2000 || deck.pde.nx > 5000 || deck.pde.nt > 5000 || deck.pde.nx < 20) no('grid too large or too small (.mc steps <= 2000, .pde nx 20..5000, nt <= 5000)');
-  if (kind === 'cev' && !(m.beta > 0 && m.beta <= 1.5)) no(`.model cev: beta must be in (0, 1.5], not ${m.beta}`);
+  if (kind === 'cev' && m.beta > 1) no('.model cev: beta above 1 is unsupported, because Monte Carlo and the PDE do not agree there');
+  if (kind === 'cev' && !(m.beta > 0)) no(`.model cev: beta must be in (0, 1], not ${m.beta}`);
   if (kind === 'sabr') {
     if (!(m.beta >= 0 && m.beta <= 1)) no(`.model sabr: beta must be in [0, 1], not ${m.beta}`);
     if (new Set(legs.map(g => g.T)).size > 1) no('.model sabr: every leg must have the same T (each expiry has its own forward and smile)');

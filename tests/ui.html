@@ -43,6 +43,7 @@ try {
   await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
   await preset('heston'); r.feller = $('#notices').textContent;
   $('#deck').value = '.model gbm S0=100 sigma=0\nA 1 call K=1 T=1'; $('#run').click(); await until('a refusal', () => /sigma/.test($('#message').textContent), 10000); r.refused = [$('#message').textContent, $('#notices').textContent];
+  $('#deck').value = '.model cev S0=100 sigma=0.8 beta=1.5\nA 1 call K=100 T=5'; $('#run').click(); await until('beta above 1 to be refused', () => /beta/.test($('#message').textContent), 10000); r.beta = $('#message').textContent;
   $('#deck').value = ''; $('#run').click(); await until('the empty deck to be refused', () => /no \.model/.test($('#message').textContent), 10000); r.empty = $('#message').textContent;
   await load(r.hash); await idle(); r.shared = deck();
 } catch (e) { out.error = [e.message, ...errors, e.stack].join('\n'); }
