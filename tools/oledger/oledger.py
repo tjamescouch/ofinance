@@ -23,6 +23,7 @@ import os
 import pathlib
 import re
 import sqlite3
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Iterable
 
 
@@ -73,6 +74,8 @@ def normalize_merchant(raw: str) -> str:
 def classify(raw_desc: str, cents: int) -> tuple[str, bool]:
     for pat, cat, biz in CATEGORY_RULES:
         if re.search(pat, raw_desc, re.I):
+            if cat == "Income" and cents <= 0:    # INTEREST CHARGE is an outflow, not income
+                continue
             return cat, biz
     if cents > 0:
         return "Income / Refund", False
@@ -82,22 +85,32 @@ def classify(raw_desc: str, cents: int) -> tuple[str, bool]:
 def _norm_date(d: str) -> str:
     s = d.strip()
     if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
-        return s
-    m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", s)
-    if m:
-        mm, dd, yy = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        return f"{yy:04d}-{mm:02d}-{dd:02d}"
-    m2 = re.match(r"^(\d{4})(\d{2})(\d{2})", s)
-    if m2:
-        return f"{m2.group(1)}-{m2.group(2)}-{m2.group(3)}"
-    raise ValueError(f"Unrecognized date format: {d!r}")
+        ymd = s
+    else:
+        m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", s)
+        if m:
+            mm, dd, yy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            ymd = f"{yy:04d}-{mm:02d}-{dd:02d}"
+        else:
+            m2 = re.match(r"^(\d{4})(\d{2})(\d{2})", s)
+            if not m2:
+                raise ValueError(f"Unrecognized date format: {d!r}")
+            ymd = f"{m2.group(1)}-{m2.group(2)}-{m2.group(3)}"
+    try:
+        datetime.date.fromisoformat(ymd)
+    except ValueError as e:
+        raise ValueError(f"Unrecognized date format: {d!r}") from e
+    return ymd
 
 
 def _to_cents(val: str) -> int:
     s = (val or "").strip().replace("$", "").replace(",", "")
     if not s:
         return 0
-    return int(round(float(s) * 100))
+    try:
+        return int((Decimal(s) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except InvalidOperation as e:
+        raise ValueError(f"Unrecognized amount: {val!r}") from e
 
 
 def parse_cibc_csv(csv_text: str, account: str = "CIBC") -> list[Transaction]:
@@ -356,8 +369,11 @@ class LocalLedgerDB:
                 recurring.append({"merchant": merch, "monthly_est_cad": round(avg_c / 100.0, 2), "occurrences": len(hits)})
         recurring.sort(key=lambda r: -r["monthly_est_cad"])
 
-        # 5% Alberta GST Input Tax Credit embedded in GST-taxable business expenses: amount * (5 / 105)
-        est_ab_gst_itc_cents = int(round(biz_spend_cents * (5.0 / 105.0)))
+        # 5% Alberta GST Input Tax Credit embedded in GST-taxable business expenses: floor(|c| * 5 / 105 + 1/2) per outflow
+        est_ab_gst_itc_cents = 0
+        for dt, merch, cents, acct, cat, biz in rows:
+            if biz and cents < 0 and cat != "Internal Transfer":
+                est_ab_gst_itc_cents += (abs(cents) * 5 + 52) // 105
 
         return {
             "total_income_cad": round(income_cents / 100.0, 2),

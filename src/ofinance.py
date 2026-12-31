@@ -201,6 +201,8 @@ def check(deck: dict, pairs: list) -> None:
         raise Refused(".model cev: beta above 1 is unsupported, because Monte Carlo and the PDE do not agree there")
     if kind == "cev" and not m["beta"] > 0:
         raise Refused(f".model cev: beta must be in (0, 1], not {m['beta']:g}")
+    if kind == "cir" and m["r0"] < 0:
+        raise Refused(f".model cir: r0 must not be negative, not {m['r0']:g}")
     if kind == "sabr":
         if not 0 <= m["beta"] <= 1:
             raise Refused(f".model sabr: beta must be in [0, 1], not {m['beta']:g}")
@@ -219,6 +221,8 @@ def check(deck: dict, pairs: list) -> None:
         raise Refused(f".model {kind}: lambda must not be negative")
     if kind == "kou" and (m["eta1"] <= 1 or not 0 <= m["p"] <= 1):
         raise Refused(".model kou: needs eta1 > 1 and p in [0, 1]")
+    if kind == "kou" and m["eta1"] <= 2:
+        deck["notices"].append(f"Kou eta1 = {m['eta1']:g} is at most 2, so E[S^2] is infinite; Monte Carlo means and standard errors are unreliable")
     if kind == "heston" and 2 * m["kappa"] * m["theta"] < m["xi"] ** 2:
         deck["notices"].append(f"Feller condition violated: 2 kappa theta = {2 * m['kappa'] * m['theta']:.4g} < xi^2 = {m['xi'] ** 2:.4g}; "
                                "the variance touches zero, and is stepped by the quadratic-exponential scheme")
@@ -326,7 +330,7 @@ GL_X, GL_W = np.polynomial.legendre.leggauss(16)
 def quadrature(f, log_m: float) -> np.ndarray:
     """The integral over u in (0, inf) of every output of f, on doubling panels until the integrand has died out."""
     total, lo, hi, scale = 0.0, 0.0, 1.0, 0.0
-    while hi <= 2**16:
+    while hi <= 2**24:    # short-dated, low-vol Fourier tails die only far past the old 2^16 cutoff
         cuts = np.linspace(lo, hi, 2 + int((hi - lo) * abs(log_m) / 6))
         half = (cuts[1:] - cuts[:-1])[:, None] / 2
         u = ((cuts[1:] + cuts[:-1])[:, None] / 2 + half * GL_X).ravel()
@@ -502,6 +506,12 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     jumpy = m["kind"] in ("merton", "kou")
     if jumpy:
         wide *= guide(m, 0, 0, T) / m["sigma"]
+        # Heavy jump tails, especially Kou with eta1 near 1, land far outside a grid sized for diffusion alone.
+        reach = abs(m["muJ"]) + 8 * max(m["sigmaJ"], 1e-9) if m["kind"] == "merton" else 27 / min(m["eta1"], m["eta2"])
+        if reach > 2 * wide:
+            wider = min(max(wide, reach), 6.0)
+            nx = min(5000, max(int(nx), int(round(int(nx) * wider / wide))))
+            wide = wider
     x0 = math.log(S0)
     lo, hi = min(x0, math.log(K)) - wide, max(x0, math.log(K)) + wide
     if reaches_zero(m):    # zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one

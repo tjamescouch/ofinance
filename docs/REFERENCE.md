@@ -30,7 +30,7 @@ A deck is plain text. `*` or `#` starts a comment line, `;` comments out the res
 | `hullwhite` | `r0 kappa sigma` | closed form, PDE, Monte Carlo |
 | `basket` | `r`, with `.asset` and `.corr` | closed form for `exchange`, Monte Carlo |
 
-`S0` defaults to 100, `r` and `q` to 0. `cev` scales its volatility so that `sigma` is the lognormal volatility at `S0`. With `beta` below 1 the price can reach zero, and then it stays there: the PDE, the Monte Carlo paths and the Fokker–Planck density all take zero as absorbing, and the page says what share of the paths is there. `beta` above 1 is refused, because Monte Carlo and the PDE do not agree there.
+`S0` defaults to 100, `r` and `q` to 0. `cev` scales its volatility so that `sigma` is the lognormal volatility at `S0`. With `beta` below 1 the price can reach zero, and then it stays there: the PDE, the Monte Carlo paths and the Fokker–Planck density all take zero as absorbing, and the page says what share of the paths is there. `beta` above 1 is refused, because Monte Carlo and the PDE do not agree there. CIR refuses a negative `r0`. Kou with `eta1` at most 2 has infinite second moment, and the page warns that Monte Carlo means and standard errors are unreliable.
 
 ### Legs
 
