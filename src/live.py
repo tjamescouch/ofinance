@@ -130,7 +130,8 @@ def find_sel2metal() -> str:
 
 # `sel2metal ir` prints six significant digits. These are put back in full; any other constant that may have lost
 # digits stops the build, so a kernel is never quietly good to 1e-6 only.
-FULL = {"3.14159": math.pi, "6.28318": 2 * math.pi, "1.41421": math.sqrt(2), "1.12838": 2 / math.sqrt(math.pi)}
+# 6.28318 is 2*3.14159 (the old truncated pi); 6.28319 is 2*pi rounded to six digits from the builtin.
+FULL = {"3.14159": math.pi, "6.28318": 2 * math.pi, "6.28319": 2 * math.pi, "1.41421": math.sqrt(2), "1.12838": 2 / math.sqrt(math.pi)}
 
 
 def constant(text: str) -> float:
