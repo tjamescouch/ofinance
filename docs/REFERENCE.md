@@ -21,6 +21,7 @@ A deck is plain text. `*` or `#` starts a comment line, `;` comments out the res
 | Kind | Parameters | Prices from |
 |---|---|---|
 | `gbm` | `S0 r q sigma` | closed form, PDE, Monte Carlo |
+| `gk` | `S0 rd rf sigma` | Garman–Kohlhagen FX closed form (`Rho` + `Rho_f`), PDE, Monte Carlo |
 | `cev` | `S0 r q sigma beta` | PDE, Monte Carlo |
 | `heston` | `S0 r q v0 kappa theta xi rho` | Fourier integral, PDE, Monte Carlo |
 | `sabr` | `S0 r q alpha beta rho nu` | Hagan's expansion, Monte Carlo |

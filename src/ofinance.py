@@ -12,7 +12,7 @@ import re
 import numpy as np
 from scipy.linalg import solve_banded
 from scipy.optimize import minimize
-from scipy.special import ndtri
+from scipy.special import erfc, erfcx, ndtri
 
 import _stochastic_gen as k
 from _tables_gen import SOBOL
@@ -26,7 +26,7 @@ class Refused(ValueError):
 
 EQ = {"S0": 100.0, "r": 0.0, "q": 0.0}
 MODELS = {
-    "gbm": {**EQ, "sigma": None}, "cev": {**EQ, "sigma": None, "beta": None},
+    "gbm": {**EQ, "sigma": None}, "gk": {"S0": 1.0, "rd": 0.0, "rf": 0.0, "sigma": None}, "cev": {**EQ, "sigma": None, "beta": None},
     "heston": {**EQ, "v0": None, "kappa": None, "theta": None, "xi": None, "rho": None},
     "sabr": {**EQ, "alpha": None, "beta": None, "rho": None, "nu": None},
     "merton": {**EQ, "sigma": None, "lambda": None, "muJ": None, "sigmaJ": None},
@@ -75,7 +75,11 @@ def parse(text: str) -> dict:
             kind = plain[0] if plain else ""
             if kind not in MODELS:
                 raise Refused(f"{at}: unknown model '{kind}' (known: {', '.join(MODELS)})")
-            deck["model"] = {"kind": kind, **fields(kv, MODELS[kind], f"{at} {kind}")}
+            raw_m = fields(kv, MODELS[kind], f"{at} {kind}")
+            if kind == "gk":
+                deck["model"] = {"kind": "gbm", "fx": True, "S0": raw_m["S0"], "r": raw_m["rd"], "q": raw_m["rf"], "rd": raw_m["rd"], "rf": raw_m["rf"], "sigma": raw_m["sigma"]}
+            else:
+                deck["model"] = {"kind": kind, **raw_m}
         elif head == ".asset":
             if not plain:
                 raise Refused(f"{at}: needs a name")
@@ -244,6 +248,15 @@ def check(deck: dict, pairs: list) -> None:
 # --- closed forms and Fourier -------------------------------------------------------------------------------------------
 
 NAMES = ["PV", "Delta", "Gamma", "Vega", "Theta", "Rho", "Vanna", "Volga"]
+NAMES_GK = ["PV", "Delta", "Gamma", "Vega", "Theta", "Rho", "Rho_f", "Vanna", "Volga"]
+
+
+def garman_kohlhagen(S: float, K: float, T: float, rd: float, rf: float, sigma: float, phi: float = 1.0) -> dict:
+    """Garman-Kohlhagen FX spot option price and exact symbolic first- and second-order Greeks from sel/stochastic.sel."""
+    out = k.gk(S, K, T, rd, rf, sigma, phi)
+    g = dict(zip(NAMES_GK, map(float, out[:9])))
+    g["Theta"] = -g["Theta"]
+    return g
 
 
 def greeks(out) -> dict:
@@ -299,6 +312,8 @@ def closed(m: dict, leg: dict, assets: list | None = None, corr=None) -> dict | 
             if abs(r - q) < 1e-6:
                 return None    # the formula divides by r - q
             return greeks(k.look_fixed(S, K, T, r, q, s, phi) if K else k.look_float(S, T, r, q, s, phi))
+        if m.get("fx"):
+            return garman_kohlhagen(S, K, T, m["rd"], m["rf"], s, phi)
         return greeks(k.bs(S, K, T, r, q, s, phi))
     if "B" in leg or what not in ("call", "put", "digital-call", "digital-put"):
         return None
@@ -391,27 +406,63 @@ def closed_rates(m: dict, leg: dict) -> dict | None:
 
 # --- implied volatility ---------------------------------------------------------------------------------------------------
 
+def _otm_tail_jet(F: float, K: float, T: float, D: float, s: float, side: float) -> tuple[float, float, float, float]:
+    """Cancellation-free OTM Black-Scholes jet via erfcx when |d1| > 4 (where 1 + erf(-z) loses float64 digits)."""
+    rt = math.sqrt(T)
+    sv = s * rt
+    lk = math.log(F / K)
+    d1 = lk / sv + 0.5 * sv
+    d2 = d1 - sv
+    if d1 * d2 > 16.0:
+        z_lo, z_hi = min(abs(d1), abs(d2)) / math.sqrt(2.0), max(abs(d1), abs(d2)) / math.sqrt(2.0)
+        gauss = D * math.sqrt(F * K) * math.exp(-0.5 * lk * lk / (sv * sv) - 0.125 * sv * sv)
+        p = 0.5 * gauss * float(erfcx(z_lo) - erfcx(z_hi))
+    else:
+        p = side * D * (F * 0.5 * float(erfc(-side * d1 / math.sqrt(2.0))) - K * 0.5 * float(erfc(-side * d2 / math.sqrt(2.0))))
+        gauss = D * F * math.exp(-0.5 * d1 * d1)
+    ve = gauss * rt / math.sqrt(2.0 * math.pi)
+    vo = ve * d1 * d2 / s
+    ul = ve * ((d1 * d2 - 1.0) * d1 * d2 - (d1 * d1 + d2 * d2)) / (s * s)
+    return p, ve, vo, ul
+
+
 def implied_vol(price: float, S: float, K: float, T: float, r: float, q: float, phi: float) -> float:
-    """Halley's iteration on the log of the out-of-the-money price, started where the price is steepest in volatility."""
+    """Fourth-order Householder iteration on log OTM price using symbolic .sel 3rd-order vol derivatives."""
     F, D = S * math.exp((r - q) * T), math.exp(-r * T)
-    lo, hi = D * max(phi * (F - K), 0), D * (F if phi > 0 else K)
+    lo, hi = D * max(phi * (F - K), 0.0), D * (F if phi > 0 else K)
     if not lo < price < hi:
         raise Refused(f"no implied volatility: the price {price:g} is outside ({lo:g}, {hi:g})")
     side = 1.0 if K >= F else -1.0
     target = price - D * phi * (F - K) if side != phi else price
-    s = max(math.sqrt(2 * abs(math.log(F / K)) / T), 2.5 * target / (D * math.sqrt(F * K * T)))
-    a, b = 1e-6, 1e3
+    lk = abs(math.log(F / K))
+    s = max(math.sqrt(2.0 * lk / T), 2.5 * target / (D * math.sqrt(F * K * T)), 1e-6)
+    a, b = 1e-8, 1e3
     for _ in range(80):
-        p, ve, vo = map(float, k.bs_pv(S, K, T, r, q, s, side))
+        sv = s * math.sqrt(T)
+        if lk / max(sv, 1e-30) > 3.8:
+            p, ve, vo, ul = _otm_tail_jet(F, K, T, D, s, side)
+        else:
+            p, ve, vo, ul = map(float, k.bs_iv_jet(S, K, T, r, q, s, side))
+            if p <= 0.0 or ve <= 0.0:
+                p, ve, vo, ul = _otm_tail_jet(F, K, T, D, s, side)
         if p > target:
             b = s
         else:
             a = s
         new = -1.0
-        if p > 0 and ve > 0:
-            f, f1 = math.log(p / target), ve / p
-            step = f / f1
-            new = s - step / max(0.5, 1 - 0.5 * step * (vo / ve - f1))
+        if p > 0.0 and ve > 0.0:
+            f0 = math.log(p / target)
+            f1 = ve / p
+            f2 = vo / p - f1 * f1
+            f3 = ul / p - 3.0 * f1 * f2 - f1 * f1 * f1
+            step = f0 / f1
+            r2, r3 = f2 / f1, f3 / f1
+            num = 1.0 - 0.5 * step * r2
+            den = 1.0 - step * r2 + (step * step / 6.0) * r3
+            if den > 0.25 and num > 0.1:
+                new = s - step * (num / den)
+            else:
+                new = s - step / max(0.5, 1.0 - 0.5 * step * r2)
         if abs(new - s) < 1e-14 * s:
             return new
         if not a < new < b:
@@ -424,6 +475,98 @@ def implied_vol(price: float, S: float, K: float, T: float, r: float, q: float, 
 
 def tri_solve(lo, di, up, rhs):
     return solve_banded((1, 1), np.array([np.r_[0, up[:-1]], di, np.r_[lo[1:], 0]]), rhs)
+
+
+def _lcp_residual(lo: np.ndarray, di: np.ndarray, up: np.ndarray, rhs: np.ndarray, obstacle: np.ndarray, v: np.ndarray) -> float:
+    mv = di * v - rhs
+    mv[1:] += lo[1:] * v[:-1]
+    mv[:-1] += up[:-1] * v[1:]
+    obs_violation = float(np.max(np.maximum(obstacle - v, 0.0)))
+    dual_violation = float(np.max(np.maximum(-mv, 0.0)))
+    comp_violation = float(np.max(np.abs(np.maximum(v - obstacle, 0.0) * np.maximum(mv, 0.0))))
+    return max(obs_violation, dual_violation, comp_violation)
+
+
+def brennan_schwartz_lcp(lo: np.ndarray, di: np.ndarray, up: np.ndarray, rhs: np.ndarray, obstacle: np.ndarray, phi: float = -1.0) -> np.ndarray:
+    """Exact O(N) Brennan-Schwartz tridiagonal projection solver for 1D American put/call linear complementarity."""
+    m = len(di)
+    d_hat = np.empty(m, dtype=float)
+    r_hat = np.empty(m, dtype=float)
+    v = np.empty(m, dtype=float)
+    if phi < 0.0:
+        # Put early exercise is contiguous at low S (indices 0..i*): eliminate top-down, project bottom-up.
+        d_hat[m - 1] = di[m - 1]
+        r_hat[m - 1] = rhs[m - 1]
+        for i in range(m - 2, -1, -1):
+            w = up[i] / d_hat[i + 1]
+            d_hat[i] = di[i] - w * lo[i + 1]
+            r_hat[i] = rhs[i] - w * r_hat[i + 1]
+        v[0] = max(obstacle[0], r_hat[0] / d_hat[0])
+        for i in range(1, m):
+            v[i] = max(obstacle[i], (r_hat[i] - lo[i] * v[i - 1]) / d_hat[i])
+    else:
+        # Call early exercise is contiguous at high S (indices i*..m-1): eliminate bottom-up, project top-down.
+        d_hat[0] = di[0]
+        r_hat[0] = rhs[0]
+        for i in range(1, m):
+            w = lo[i] / d_hat[i - 1]
+            d_hat[i] = di[i] - w * up[i - 1]
+            r_hat[i] = rhs[i] - w * r_hat[i - 1]
+        v[m - 1] = max(obstacle[m - 1], r_hat[m - 1] / d_hat[m - 1])
+        for i in range(m - 2, -1, -1):
+            v[i] = max(obstacle[i], (r_hat[i] - up[i] * v[i + 1]) / d_hat[i])
+    if _lcp_residual(lo, di, up, rhs, obstacle, v) > 1e-10:
+        return psor_lcp(lo, di, up, rhs, obstacle, v0=v)
+    return v
+
+
+def psor_lcp(
+    lo: np.ndarray,
+    di: np.ndarray,
+    up: np.ndarray,
+    rhs: np.ndarray,
+    obstacle: np.ndarray,
+    v0: np.ndarray | None = None,
+    omega: float | None = None,
+    tol: float = 1e-11,
+    max_iter: int = 4000,
+) -> np.ndarray:
+    """Projected Successive Over-Relaxation (PSOR) linear complementarity solver for M-matrix American PDE steps."""
+    m = len(di)
+    v = np.maximum(tri_solve(lo, di, up, rhs) if v0 is None else np.array(v0, dtype=float), obstacle)
+    if omega is None:
+        rho_j = float(np.max((np.abs(lo) + np.abs(up)) / np.maximum(di, 1e-30))) * math.cos(math.pi / (m + 1))
+        omega = min(1.85, max(1.0, 2.0 / (1.0 + math.sqrt(max(1.0 - rho_j * rho_j, 1e-8)))))
+    om1 = 1.0 - omega
+    for it in range(max_iter):
+        max_diff = 0.0
+        old0 = v[0]
+        gs0 = (rhs[0] - up[0] * v[1]) / di[0] if m > 1 else rhs[0] / di[0]
+        nv0 = obstacle[0] if obstacle[0] > om1 * old0 + omega * gs0 else om1 * old0 + omega * gs0
+        if abs(nv0 - old0) > max_diff:
+            max_diff = abs(nv0 - old0)
+        v[0] = nv0
+        for i in range(1, m - 1):
+            old = v[i]
+            gs = (rhs[i] - lo[i] * v[i - 1] - up[i] * v[i + 1]) / di[i]
+            cand = om1 * old + omega * gs
+            nv = obstacle[i] if obstacle[i] > cand else cand
+            diff = abs(nv - old)
+            if diff > max_diff:
+                max_diff = diff
+            v[i] = nv
+        if m > 1:
+            oldm = v[m - 1]
+            gsm = (rhs[m - 1] - lo[m - 1] * v[m - 2]) / di[m - 1]
+            candm = om1 * oldm + omega * gsm
+            nvm = obstacle[m - 1] if obstacle[m - 1] > candm else candm
+            if abs(nvm - oldm) > max_diff:
+                max_diff = abs(nvm - oldm)
+            v[m - 1] = nvm
+        if max_diff < tol and (it % 4 == 0 or max_diff < 0.1 * tol):
+            if _lcp_residual(lo, di, up, rhs, obstacle, v) < 20.0 * tol:
+                break
+    return np.maximum(v, obstacle)
 
 
 def coefs(m: dict, x: np.ndarray):
@@ -484,7 +627,7 @@ def level_differences(mu: np.ndarray, a: np.ndarray, h: float) -> tuple[np.ndarr
     return two / (1 - 1 / g) - one, two / (g - 1) + one
 
 
-def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = False) -> dict:
+def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = False, lcp: str = "policy") -> dict:
     """Crank-Nicolson for the Feynman-Kac equation in log S, after Rannacher's four damping half-steps.
 
     Vega and Rho are the derivative of the scheme itself, carried along with the price. An American option solves each
@@ -493,8 +636,8 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     r, S0, T, K = m["r"], m["S0"], leg["T"], leg["K"]
     if leg.get("barrier", "").endswith("in"):    # in = vanilla - out, and the rebate is paid at T if it never knocks in
         plain = {a: v for a, v in leg.items() if a not in ("B", "barrier", "rebate")}
-        out = pde1d(m, {**leg, "barrier": leg["barrier"].replace("in", "out"), "rebate": 0.0, "less": leg.get("rebate", 0.0)}, nx, nt)
-        van = pde1d(m, plain, nx, nt)
+        out = pde1d(m, {**leg, "barrier": leg["barrier"].replace("in", "out"), "rebate": 0.0, "less": leg.get("rebate", 0.0)}, nx, nt, lcp=lcp)
+        van = pde1d(m, plain, nx, nt, lcp=lcp)
         return {n: van[n] - out[n] for n in van if n in out}
     wide = 6.5 * m["sigma"] * math.sqrt(T) + abs(m["r"] - m["q"]) * T
     if m["kind"] == "cev":
@@ -594,6 +737,12 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         act = None
         if obstacle is None:
             V = tri_solve(l, d, u, rhs)
+        elif lcp == "brennan-schwartz":
+            V = brennan_schwartz_lcp(l, d, u, rhs, obstacle, phi)
+            act = V <= obstacle + 1e-12
+        elif lcp == "psor":
+            V = psor_lcp(l, d, u, rhs, obstacle, v0=V)
+            act = V <= obstacle + 1e-11
         else:
             act = V <= obstacle
             for _ in range(60):
@@ -2002,6 +2151,689 @@ def reweighted(deck: dict, sim: dict, dr: Draws, vol: float, bins: int = 1024) -
             y = value(m, g, sim, dr)["y"]
             out["legs"][g["name"]] = {"before": float(np.mean(y)), "PV": float(w @ y)}
     return out
+
+
+# --- Level-5 American PDE, Variance-Reduced Exotic MC, Multi-Curve / NSS Yield Curves, CVaR & Treasury Runway ---------------
+
+def american_pde(m: dict, leg: dict, nx: int = 1200, nt: int = 600, lcp: str = "brennan-schwartz", surface: bool = False) -> dict:
+    """Crank-Nicolson + Rannacher 4-half-step American Put/Call PDE solver with Brennan-Schwartz, PSOR, or policy-iteration LCP."""
+    if lcp not in ("brennan-schwartz", "psor", "policy"):
+        raise Refused(f"american_pde: unknown LCP solver '{lcp}' (expected brennan-schwartz, psor, or policy)")
+    am_leg = {**leg, "ex": "american"}
+    am_leg.setdefault("name", "AMER")
+    am_leg.setdefault("qty", 1.0)
+    return pde1d(m, am_leg, nx=nx, nt=nt, surface=surface, lcp=lcp)
+
+
+def mc_asian_barrier(m: dict, leg: dict, paths: int = 65536, steps: int = 64, seed: int = 1) -> dict:
+    """Antithetic + scrambled-Sobol + analytical control-variate Monte Carlo for Asian and Barrier options with 95% CI."""
+    if paths % 64 != 0 or paths < 64:
+        raise Refused("mc_asian_barrier: paths must be a positive multiple of 64")
+    g = dict(leg)
+    g.setdefault("name", "EXOTIC")
+    g.setdefault("qty", 1.0)
+    g.setdefault("ex", "european")
+    if g["kind"].startswith("asian"):
+        g.setdefault("obs", 12)
+        g.setdefault("avg", "arith")
+    dr = Draws(paths, seed)
+    t = grid(m, [g], steps, fine=True)
+    sim = simulate(m, t, dr)
+    val = value(m, g, sim, dr)
+    ST = sim["S"][index(t, g["T"])]
+    ctl = [ST * math.exp(-m["r"] * g["T"]) - m["S0"] * math.exp(-m["q"] * g["T"])]
+    ctl += extra_controls(m, g, sim, dr, ST)
+    pv, se = estimate(val["y"], ctl)
+    _, qmc_se = estimate(val["y"], [])
+    # Compare against crude i.i.d. pseudo-random Monte Carlo (no Sobol, no antithetic, no control variate)
+    rng = np.random.default_rng(seed + 104729)
+    n_steps = len(t) - 1
+    z_crude = rng.standard_normal((2 if m["kind"] in ("heston", "sabr") else 1, n_steps, paths))
+    sim_crude = simulate(m, t, dr, z=z_crude)
+    y_crude = value(m, g, sim_crude, dr)["y"]
+    crude_se = float(np.std(y_crude, ddof=1) / math.sqrt(paths))
+    half_ci = 1.959963984540054 * se
+    return {
+        "PV": pv,
+        "se": se,
+        "ci95": (pv - half_ci, pv + half_ci),
+        "ci_low": pv - half_ci,
+        "ci_high": pv + half_ci,
+        "qmc_se": qmc_se,
+        "crude_se": crude_se,
+        "cv_vr_ratio": (qmc_se / max(se, 1e-18)) ** 2,
+        "vr_ratio": (crude_se / max(se, 1e-18)) ** 2,
+        "paths": paths,
+    }
+
+
+class ZeroCurve:
+    """Piecewise log-linear discount curve (piecewise-flat instantaneous forward rate) with exact par re-pricing."""
+
+    def __init__(self, times, dfs):
+        t = np.asarray(times, dtype=float)
+        d = np.asarray(dfs, dtype=float)
+        if t.ndim != 1 or len(t) != len(d) or len(t) == 0:
+            raise Refused("ZeroCurve: times and dfs must be non-empty 1D arrays of equal length")
+        if t[0] > 0.0:
+            t = np.r_[0.0, t]
+            d = np.r_[1.0, d]
+        if np.any(np.diff(t) <= 0.0) or np.any(d <= 0.0):
+            raise Refused("ZeroCurve: times must be strictly increasing and discount factors strictly positive")
+        self.times = t
+        self.dfs = d
+        self.log_dfs = np.log(d)
+        self._tail_fwd = -(self.log_dfs[-1] - self.log_dfs[-2]) / (self.times[-1] - self.times[-2]) if len(t) > 1 else 0.0
+
+    def log_df(self, T):
+        arr = np.asarray(T, dtype=float)
+        if np.any(arr < -1e-15):
+            raise Refused("ZeroCurve: maturity T must be non-negative")
+        arr_c = np.maximum(arr, 0.0)
+        interp = np.interp(arr_c, self.times, self.log_dfs)
+        beyond = arr_c > self.times[-1]
+        if np.any(beyond):
+            interp = np.where(beyond, self.log_dfs[-1] - self._tail_fwd * (arr_c - self.times[-1]), interp)
+        return float(interp) if np.ndim(T) == 0 else interp
+
+    def df(self, T):
+        val = np.exp(self.log_df(T))
+        return float(val) if np.ndim(T) == 0 else val
+
+    def zero_rate(self, T: float, compounding: str = "continuous", freq: int = 2) -> float:
+        if T <= 1e-12:
+            T = 1e-8
+        p = self.df(T)
+        r_cont = -math.log(p) / T
+        if compounding == "continuous":
+            return r_cont
+        if compounding == "simple":
+            return (1.0 / p - 1.0) / T
+        if compounding == "periodic":
+            return freq * (p ** (-1.0 / (freq * T)) - 1.0)
+        raise Refused(f"ZeroCurve: unknown compounding '{compounding}'")
+
+    def forward_rate(self, T1: float, T2: float, compounding: str = "simple") -> float:
+        if T2 <= T1:
+            raise Refused("ZeroCurve.forward_rate: needs T2 > T1")
+        dt = T2 - T1
+        ratio = self.df(T1) / self.df(T2)
+        if compounding == "simple":
+            return (ratio - 1.0) / dt
+        if compounding == "continuous":
+            return math.log(ratio) / dt
+        raise Refused(f"ZeroCurve.forward_rate: unknown compounding '{compounding}'")
+
+    def shifted(self, bp: float) -> "ZeroCurve":
+        shift = bp * 1e-4
+        return ZeroCurve(self.times, self.dfs * np.exp(-shift * self.times))
+
+
+def bootstrap_zero_curve(instruments: list[dict], discount_curve: ZeroCurve | None = None) -> ZeroCurve:
+    """Exact sequential log-linear discount bootstrap across deposits, zero rates, OIS swaps, and multi-curve IBOR swaps."""
+    if not instruments:
+        raise Refused("bootstrap_zero_curve: requires at least one market instrument")
+    quotes = sorted(instruments, key=lambda q: float(q["T"]))
+    ts = [0.0]
+    ldfs = [0.0]
+
+    def interp_df(t_val: float, t_end: float, ldf_end: float) -> tuple[float, float]:
+        if t_val <= ts[-1] + 1e-14:
+            p = float(np.exp(np.interp(t_val, ts, ldfs)))
+            return p, 0.0
+        w = (t_val - ts[-1]) / (t_end - ts[-1])
+        p = math.exp(ldfs[-1] + w * (ldf_end - ldfs[-1]))
+        return p, w * p
+
+    for q in quotes:
+        kind = q["kind"].lower()
+        T = float(q["T"])
+        rate = float(q["rate"])
+        if T <= ts[-1] + 1e-12:
+            raise Refused(f"bootstrap_zero_curve: duplicate or non-increasing pillar T={T}")
+        if kind == "zero":
+            ldf = -rate * T
+        elif kind == "deposit":
+            if 1.0 + rate * T <= 0.0:
+                raise Refused(f"bootstrap_zero_curve: invalid deposit rate {rate} at T={T}")
+            ldf = -math.log(1.0 + rate * T)
+        elif kind in ("swap", "ois", "bond"):
+            freq = int(q.get("freq", 2))
+            n_pay = max(1, int(round(T * freq)))
+            pay_dates = np.linspace(T / n_pay, T, n_pay)
+            dts = np.diff(np.r_[0.0, pay_dates])
+            ldf = ldfs[-1] - rate * (T - ts[-1])
+            if discount_curve is None:
+                for _ in range(40):
+                    f_val, df_dx = -1.0, 0.0
+                    for tj, dtj in zip(pay_dates, dts):
+                        pj, dpj = interp_df(float(tj), T, ldf)
+                        f_val += rate * float(dtj) * pj
+                        df_dx += rate * float(dtj) * dpj
+                    p_end = math.exp(ldf)
+                    f_val += p_end
+                    df_dx += p_end
+                    step = f_val / df_dx
+                    ldf -= step
+                    if abs(step) < 1e-15:
+                        break
+            else:
+                pv_fixed = sum(rate * float(dtj) * discount_curve.df(float(tj)) for tj, dtj in zip(pay_dates, dts))
+                prev_dates = np.r_[0.0, pay_dates[:-1]]
+                for _ in range(50):
+                    pv_flt, dflt_dx = 0.0, 0.0
+                    for t0, t1 in zip(prev_dates, pay_dates):
+                        p0, dp0 = (1.0, 0.0) if t0 == 0.0 else interp_df(float(t0), T, ldf)
+                        p1, dp1 = interp_df(float(t1), T, ldf)
+                        pd = discount_curve.df(float(t1))
+                        ratio = p0 / p1
+                        pv_flt += (ratio - 1.0) * pd
+                        dflt_dx += ((dp0 * p1 - p0 * dp1) / (p1 * p1)) * pd
+                    diff = pv_flt - pv_fixed
+                    step = diff / dflt_dx
+                    ldf -= step
+                    if abs(step) < 1e-15:
+                        break
+        else:
+            raise Refused(f"bootstrap_zero_curve: unknown instrument kind '{kind}'")
+        ts.append(T)
+        ldfs.append(ldf)
+    return ZeroCurve(np.array(ts[1:]), np.exp(np.array(ldfs[1:])))
+
+
+class MultiCurve:
+    """Dual-curve OIS discounting + forward tenor projection engine."""
+
+    def __init__(self, discount: ZeroCurve, projection: ZeroCurve | None = None):
+        self.discount = discount
+        self.projection = projection or discount
+
+    def schedule(self, T: float, freq: int = 2) -> tuple[np.ndarray, np.ndarray]:
+        n_pay = max(1, int(round(T * freq)))
+        pay = np.linspace(T / n_pay, T, n_pay)
+        return pay, np.diff(np.r_[0.0, pay])
+
+    def annuity(self, T: float, freq: int = 2) -> float:
+        pay, dts = self.schedule(T, freq)
+        return float(np.sum(dts * self.discount.df(pay)))
+
+    def float_leg_pv(self, T: float, freq: int = 2, notional: float = 1.0) -> float:
+        pay, dts = self.schedule(T, freq)
+        starts = np.r_[0.0, pay[:-1]]
+        fwds = [(self.projection.df(float(a)) / self.projection.df(float(b)) - 1.0) / float(dt) for a, b, dt in zip(starts, pay, dts)]
+        return notional * float(np.sum(dts * np.array(fwds) * self.discount.df(pay)))
+
+    def par_swap_rate(self, T: float, freq: int = 2) -> float:
+        return self.float_leg_pv(T, freq, 1.0) / self.annuity(T, freq)
+
+    def swap_npv(self, fixed_rate: float, T: float, freq: int = 2, notional: float = 1.0, payer: bool = True) -> float:
+        pv = self.float_leg_pv(T, freq, notional) - notional * fixed_rate * self.annuity(T, freq)
+        return pv if payer else -pv
+
+    def swap_dv01(self, fixed_rate: float, T: float, freq: int = 2, notional: float = 1.0, payer: bool = True) -> dict:
+        ois_up = MultiCurve(self.discount.shifted(0.5), self.projection).swap_npv(fixed_rate, T, freq, notional, payer)
+        ois_dn = MultiCurve(self.discount.shifted(-0.5), self.projection).swap_npv(fixed_rate, T, freq, notional, payer)
+        prj_up = MultiCurve(self.discount, self.projection.shifted(0.5)).swap_npv(fixed_rate, T, freq, notional, payer)
+        prj_dn = MultiCurve(self.discount, self.projection.shifted(-0.5)).swap_npv(fixed_rate, T, freq, notional, payer)
+        par_up = MultiCurve(self.discount.shifted(0.5), self.projection.shifted(0.5)).swap_npv(fixed_rate, T, freq, notional, payer)
+        par_dn = MultiCurve(self.discount.shifted(-0.5), self.projection.shifted(-0.5)).swap_npv(fixed_rate, T, freq, notional, payer)
+        return {"parallel_dv01": par_up - par_dn, "ois_dv01": ois_up - ois_dn, "projection_dv01": prj_up - prj_dn}
+
+
+class NSSCurve:
+    """Nelson-Siegel-Svensson yield curve backed by symbolic Selection Calculus kernel `k.nss`."""
+
+    def __init__(self, b0: float, b1: float, b2: float, b3: float, tau1: float, tau2: float):
+        if tau1 <= 0.0 or tau2 <= 0.0:
+            raise Refused("NSSCurve: tau1 and tau2 must be positive")
+        self.params = (float(b0), float(b1), float(b2), float(b3), float(tau1), float(tau2))
+
+    def zero_rate(self, T):
+        arr = np.maximum(np.asarray(T, dtype=float), 0.0)
+        y = k.nss(arr, *self.params)[0]
+        return float(y) if np.ndim(T) == 0 else np.asarray(y, dtype=float)
+
+    def forward_rate(self, T):
+        arr = np.maximum(np.asarray(T, dtype=float), 0.0)
+        fwd = k.nss(arr, *self.params)[8]
+        return float(fwd) if np.ndim(T) == 0 else np.asarray(fwd, dtype=float)
+
+    def df(self, T):
+        arr = np.maximum(np.asarray(T, dtype=float), 0.0)
+        p = k.nss(arr, *self.params)[9]
+        return float(p) if np.ndim(T) == 0 else np.asarray(p, dtype=float)
+
+    def shifted(self, bp: float) -> "NSSCurve":
+        b0, b1, b2, b3, tau1, tau2 = self.params
+        return NSSCurve(b0 + bp * 1e-4, b1, b2, b3, tau1, tau2)
+
+
+def fit_nss(maturities, yields, weights=None) -> dict:
+    """Fit 6-parameter Nelson-Siegel-Svensson curve via multi-start grid + L-BFGS-B with exact .sel analytical Jacobian."""
+    t = np.asarray(maturities, dtype=float)
+    y = np.asarray(yields, dtype=float)
+    if t.ndim != 1 or y.ndim != 1 or len(t) != len(y) or len(t) < 6:
+        raise Refused("fit_nss: needs matching 1D maturities and yields with at least 6 points")
+    if np.any(t <= 0.0):
+        raise Refused("fit_nss: maturities must be positive")
+    w = np.ones_like(t) if weights is None else np.asarray(weights, dtype=float)
+    sw = np.sqrt(w)
+
+    # Stage 1: exact linear least squares over (b0..b3) across a grid of (tau1, tau2)
+    candidates = []
+    tau1_grid = (0.35, 0.75, 1.25, 2.0, 3.5)
+    tau2_grid = (1.5, 3.0, 5.0, 8.0, 12.0)
+    for t1 in tau1_grid:
+        for t2 in tau2_grid:
+            if t2 <= t1 * 1.25:
+                continue
+            o = k.nss(t, 0.0, 1.0, 0.0, 0.0, t1, t2)
+            l1 = np.broadcast_to(o[2], t.shape)
+            l2 = np.broadcast_to(o[3], t.shape)
+            l3 = np.broadcast_to(o[4], t.shape)
+            X = np.column_stack([np.ones_like(t), l1, l2, l3]) * sw[:, None]
+            beta, *_ = np.linalg.lstsq(X, y * sw, rcond=1e-12)
+            pred = k.nss(t, *beta, t1, t2)[0]
+            loss = float(np.sum(w * (pred - y) ** 2))
+            candidates.append((loss, np.array([*beta, t1, t2], dtype=float)))
+    candidates.sort(key=lambda item: item[0])
+
+    # Stage 2: bounded L-BFGS-B polish using exact symbolic .sel gradient k.nss(...)[1:7]
+    bounds = [(-0.05, 0.30), (-0.30, 0.30), (-0.50, 0.50), (-0.50, 0.50), (0.05, 25.0), (0.10, 40.0)]
+
+    def obj(p):
+        o = k.nss(t, *p)
+        res = w * (np.asarray(o[0], dtype=float) - y)
+        J = np.column_stack([np.broadcast_to(o[i], t.shape) for i in range(1, 7)])
+        return 1e6 * float(np.sum(w * (np.asarray(o[0], dtype=float) - y) ** 2)), 2e6 * (J.T @ res)
+
+    best = None
+    for _, start in candidates[:5]:
+        clipped = np.array([np.clip(v, lo + 1e-6, hi - 1e-6) for v, (lo, hi) in zip(start, bounds)])
+        res = minimize(obj, clipped, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": 600, "ftol": 1e-16, "gtol": 1e-12})
+        if best is None or res.fun < best.fun:
+            best = res
+    curve = NSSCurve(*best.x)
+    fitted = curve.zero_rate(t)
+    rms_bps = 1e4 * math.sqrt(float(np.mean((fitted - y) ** 2)))
+    dense_t = np.linspace(max(1e-3, float(t.min()) * 0.5), float(t.max()) * 1.1, 120)
+    min_fwd = float(np.min(curve.forward_rate(dense_t)))
+    return {
+        "curve": curve,
+        "params": dict(zip(("beta0", "beta1", "beta2", "beta3", "tau1", "tau2"), map(float, best.x))),
+        "fitted": fitted,
+        "rms_bps": rms_bps,
+        "min_forward": min_fwd,
+    }
+
+
+def bond_analytics(coupon_rate: float, T: float, curve_or_yield, freq: int = 2, face: float = 100.0) -> dict:
+    """Exact bond PV, YTM, Macaulay/Modified duration, DV01, and Convexity via symbolic .sel `bond_cf_pv`."""
+    if T <= 0.0 or freq < 1 or face <= 0.0:
+        raise Refused("bond_analytics: T, freq, and face must be positive")
+    n_pay = max(1, int(round(T * freq)))
+    times = np.linspace(T - (n_pay - 1) / freq, T, n_pay)
+    if times[0] <= 0.0:
+        times = np.linspace(T / n_pay, T, n_pay)
+    cfs = np.full(n_pay, face * coupon_rate / freq, dtype=float)
+    cfs[-1] += face
+
+    if isinstance(curve_or_yield, (int, float)):
+        y_cont = float(curve_or_yield)
+        price = float(np.sum(k.bond_cf_pv(cfs, times, y_cont)[0]))
+    else:
+        dfs = np.array([curve_or_yield.df(float(ti)) for ti in times], dtype=float)
+        price = float(np.sum(cfs * dfs))
+        y_cont = max(-0.04, coupon_rate)
+
+    # Solve exact continuous YTM via Halley iteration using symbolic .sel 1st and 2nd yield derivatives
+    for _ in range(50):
+        pv_i, dp_i, d2p_i = k.bond_cf_pv(cfs, times, y_cont)
+        f0 = float(np.sum(pv_i)) - price
+        f1 = float(np.sum(dp_i))
+        f2 = float(np.sum(d2p_i))
+        step = f0 / f1
+        y_cont -= step / max(0.5, 1.0 - 0.5 * step * f2 / f1)
+        if abs(step) < 1e-15:
+            break
+
+    pv_i, dp_i, d2p_i = k.bond_cf_pv(cfs, times, y_cont)
+    pv = float(np.sum(pv_i))
+    dp_dy = float(np.sum(dp_i))
+    d2p_dy2 = float(np.sum(d2p_i))
+
+    # Periodic YTM (compounded `freq` times per year) and exact periodic Modified Duration & Convexity
+    y_per = freq * (math.exp(y_cont / freq) - 1.0)
+    one_plus = 1.0 + y_per / freq
+    macaulay = -dp_dy / pv
+    mod_duration_cont = -dp_dy / pv
+    mod_duration_per = macaulay / one_plus
+    convexity_cont = d2p_dy2 / pv
+    convexity_per = float(np.sum(cfs * np.exp(-y_cont * times) * times * (times + 1.0 / freq))) / (pv * one_plus * one_plus)
+    dv01_cont = -dp_dy * 1e-4
+    # Curve parallel-shift DV01 when a curve object is supplied
+    if not isinstance(curve_or_yield, (int, float)) and hasattr(curve_or_yield, "shifted"):
+        p_dn = float(np.sum(cfs * np.array([curve_or_yield.shifted(-0.5).df(float(ti)) for ti in times])))
+        p_up = float(np.sum(cfs * np.array([curve_or_yield.shifted(0.5).df(float(ti)) for ti in times])))
+        curve_dv01 = p_dn - p_up
+    else:
+        curve_dv01 = dv01_cont
+    return {
+        "price": price,
+        "ytm_continuous": y_cont,
+        "ytm_periodic": y_per,
+        "macaulay_duration": macaulay,
+        "modified_duration": mod_duration_per,
+        "modified_duration_continuous": mod_duration_cont,
+        "convexity": convexity_per,
+        "convexity_continuous": convexity_cont,
+        "dv01": dv01_cont,
+        "curve_dv01": curve_dv01,
+    }
+
+
+def parametric_cvar(
+    mu,
+    sigma_or_cov,
+    alpha: float = 0.99,
+    horizon: float = 1.0,
+    wealth: float = 1.0,
+    weights=None,
+) -> dict:
+    """Exact parametric Gaussian VaR and Expected Shortfall (CVaR_alpha) with symbolic .sel Euler sensitivities."""
+    if not 0.0 < alpha < 1.0 or horizon <= 0.0 or wealth <= 0.0:
+        raise Refused("parametric_cvar: needs alpha in (0, 1), positive horizon, and positive wealth")
+    za = float(ndtri(alpha))
+    tailp = 1.0 - alpha
+    if weights is None and np.ndim(mu) == 0:
+        m_val, s_val = float(mu), float(sigma_or_cov)
+        if s_val < 0.0:
+            raise Refused("parametric_cvar: volatility must be non-negative")
+        o = list(map(float, k.gauss_tail(m_val, max(s_val, 1e-18), horizon, za, tailp)))
+        return {
+            "alpha": alpha,
+            "VaR": wealth * o[0],
+            "CVaR": wealth * o[4],
+            "dVaR_dmu": wealth * o[1],
+            "dVaR_dsigma": wealth * o[2],
+            "dCVaR_dmu": wealth * o[5],
+            "dCVaR_dsigma": wealth * o[6],
+            "dCVaR_dT": wealth * o[7],
+        }
+    mu_vec = np.asarray(mu, dtype=float)
+    cov = np.asarray(sigma_or_cov, dtype=float)
+    w = np.ones(len(mu_vec)) / len(mu_vec) if weights is None else np.asarray(weights, dtype=float)
+    if cov.shape != (len(mu_vec), len(mu_vec)) or len(w) != len(mu_vec):
+        raise Refused("parametric_cvar: incompatible weights, mean vector, and covariance dimensions")
+    eig_min = float(np.linalg.eigvalsh(0.5 * (cov + cov.T))[0])
+    if eig_min < -1e-12:
+        raise Refused(f"parametric_cvar: covariance matrix is not positive semidefinite (eigenvalue {eig_min:.4g})")
+    port_mu = float(w @ mu_vec)
+    port_var = max(float(w @ cov @ w), 0.0)
+    port_sig = math.sqrt(port_var)
+    o = list(map(float, k.gauss_tail(port_mu, max(port_sig, 1e-18), horizon, za, tailp)))
+    grad_sig = (cov @ w) / port_sig if port_sig > 1e-18 else np.zeros_like(w)
+    marginal_cvar = wealth * (o[5] * mu_vec + o[6] * grad_sig)
+    component_cvar = w * marginal_cvar
+    return {
+        "alpha": alpha,
+        "portfolio_return": port_mu,
+        "portfolio_vol": port_sig,
+        "VaR": wealth * o[0],
+        "CVaR": wealth * o[4],
+        "marginal_cvar": marginal_cvar,
+        "component_cvar": component_cvar,
+    }
+
+
+def historical_cvar(returns_or_pnl, alpha: float = 0.99, wealth: float = 1.0) -> dict:
+    """Exact Acerbi-Tasche coherent empirical VaR_alpha and Expected Shortfall (CVaR_alpha) on historical/simulated P&L."""
+    if not 0.0 < alpha < 1.0 or wealth <= 0.0:
+        raise Refused("historical_cvar: needs alpha in (0, 1) and positive wealth")
+    x = np.asarray(returns_or_pnl, dtype=float).ravel()
+    if len(x) == 0 or not np.all(np.isfinite(x)):
+        raise Refused("historical_cvar: requires non-empty finite sample")
+    losses = np.sort(-wealth * x)
+    n = len(losses)
+    idx = min(max(int(math.ceil(alpha * n)) - 1, 0), n - 1)
+    var_a = float(losses[idx])
+    tail_mass = 1.0 - alpha
+    tail_sum = float(np.sum(losses[idx + 1:])) / n if idx + 1 < n else 0.0
+    frac = ((idx + 1) / n - alpha) * float(losses[idx])
+    cvar_a = (tail_sum + frac) / tail_mass
+    return {"alpha": alpha, "VaR": var_a, "CVaR": cvar_a, "n": n}
+
+
+def kelly_allocation(
+    mu,
+    cov,
+    r: float = 0.0,
+    fraction: float = 1.0,
+    long_only: bool = False,
+    max_leverage: float | None = None,
+    alpha: float = 0.99,
+) -> dict:
+    """Continuous-time full or fractional Kelly portfolio maximizing expected log-growth rate."""
+    if not 0.0 < fraction <= 2.0:
+        raise Refused("kelly_allocation: fraction must be in (0, 2]")
+    mu_v = np.asarray(mu, dtype=float)
+    C = 0.5 * (np.asarray(cov, dtype=float) + np.asarray(cov, dtype=float).T)
+    if C.shape != (len(mu_v), len(mu_v)) or float(np.linalg.eigvalsh(C)[0]) <= 0.0:
+        raise Refused("kelly_allocation: covariance must be symmetric positive definite")
+    excess = mu_v - r
+    if not long_only and max_leverage is None:
+        full_k = np.linalg.solve(C, excess)
+        w = fraction * full_k
+    else:
+        # Maximize excess^T u - 0.5 u^T C u under u >= 0 (and sum(u) <= max_leverage / fraction), then scale w = fraction * u
+        d = len(mu_v)
+        bounds = [(0.0, None)] * d if long_only else [(None, None)] * d
+        cons = []
+        if max_leverage is not None:
+            cap = max_leverage / fraction
+            cons.append({"type": "ineq", "fun": lambda u, cap=cap: cap - float(np.sum(np.abs(u)))})
+        res = minimize(
+            lambda u: float(0.5 * u @ C @ u - excess @ u),
+            np.zeros(d),
+            jac=lambda u: C @ u - excess,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=cons,
+            options={"ftol": 1e-14, "maxiter": 500},
+        )
+        w = fraction * res.x
+    port_ret = float(r + w @ excess)
+    port_var = float(w @ C @ w)
+    port_vol = math.sqrt(max(port_var, 0.0))
+    growth = float(r + w @ excess - 0.5 * port_var)
+    risk = parametric_cvar(port_ret, port_vol, alpha=alpha)
+    return {
+        "weights": w,
+        "cash_weight": float(1.0 - np.sum(w)),
+        "expected_return": port_ret,
+        "volatility": port_vol,
+        "log_growth_rate": growth,
+        "sharpe": (port_ret - r) / port_vol if port_vol > 1e-15 else 0.0,
+        "CVaR": risk["CVaR"],
+        "VaR": risk["VaR"],
+    }
+
+
+def mean_variance_frontier(
+    mu,
+    cov,
+    r: float = 0.0,
+    points: int = 25,
+    long_only: bool = True,
+    alpha: float = 0.99,
+) -> dict:
+    """Markowitz Mean-Variance efficient frontier with minimum-variance, maximum-Sharpe tangency, and parametric CVaR_alpha."""
+    mu_v = np.asarray(mu, dtype=float)
+    C = 0.5 * (np.asarray(cov, dtype=float) + np.asarray(cov, dtype=float).T)
+    d = len(mu_v)
+    if d < 2 or C.shape != (d, d) or float(np.linalg.eigvalsh(C)[0]) <= 0.0:
+        raise Refused("mean_variance_frontier: requires >= 2 assets and positive-definite covariance")
+    bounds = [(0.0, 1.0)] * d if long_only else [(None, None)] * d
+    w0 = np.full(d, 1.0 / d)
+    sum1 = {"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0), "jac": lambda w: np.ones(d)}
+
+    res_mv = minimize(
+        lambda w: 0.5 * float(w @ C @ w),
+        w0,
+        jac=lambda w: C @ w,
+        method="SLSQP",
+        bounds=bounds,
+        constraints=[sum1],
+        options={"ftol": 1e-14, "maxiter": 600},
+    )
+    w_mv = res_mv.x
+    mu_min = float(w_mv @ mu_v)
+    mu_max = float(np.max(mu_v)) if long_only else float(mu_min + 2.0 * max(float(np.max(mu_v)) - mu_min, 0.05))
+
+    frontier = []
+    targets = np.linspace(mu_min, mu_max, max(2, int(points)))
+    best_sharpe = None
+    for target_mu in targets:
+        if long_only and abs(target_mu - mu_max) < 1e-13:
+            w = np.zeros(d)
+            w[int(np.argmax(mu_v))] = 1.0
+        else:
+            ret_eq = {"type": "eq", "fun": lambda w, tm=target_mu: float(w @ mu_v - tm), "jac": lambda w: mu_v}
+            res = minimize(
+                lambda w: 0.5 * float(w @ C @ w),
+                w_mv,
+                jac=lambda w: C @ w,
+                method="SLSQP",
+                bounds=bounds,
+                constraints=[sum1, ret_eq],
+                options={"ftol": 1e-14, "maxiter": 600},
+            )
+            w = res.x
+        ret = float(w @ mu_v)
+        vol = math.sqrt(max(float(w @ C @ w), 0.0))
+        sh = (ret - r) / vol if vol > 1e-15 else 0.0
+        cvar = parametric_cvar(ret, vol, alpha=alpha)["CVaR"]
+        pt = {"weights": w, "expected_return": ret, "volatility": vol, "sharpe": sh, "CVaR": cvar}
+        frontier.append(pt)
+        if best_sharpe is None or sh > best_sharpe["sharpe"]:
+            best_sharpe = pt
+
+    # Polish exact maximum-Sharpe tangency portfolio via Cornuejols-Tutuncu homogenization y = w / (excess^T w)
+    excess = mu_v - r
+    if np.any(excess > 1e-9):
+        b_h = [(0.0, None)] * d if long_only else [(None, None)] * d
+        y_init = np.maximum(excess, 1e-4) if long_only else np.linalg.solve(C, excess)
+        y_init = y_init / max(float(excess @ y_init), 1e-6)
+        res_sh = minimize(
+            lambda y: 0.5 * float(y @ C @ y),
+            y_init,
+            jac=lambda y: C @ y,
+            method="SLSQP",
+            bounds=b_h,
+            constraints=[{"type": "eq", "fun": lambda y: float(excess @ y - 1.0), "jac": lambda y: excess}],
+            options={"ftol": 1e-15, "maxiter": 600},
+        )
+        if res_sh.success and abs(float(np.sum(res_sh.x))) > 1e-12:
+            w_tan = res_sh.x / float(np.sum(res_sh.x))
+            if not long_only or np.all(w_tan >= -1e-8):
+                ret_t = float(w_tan @ mu_v)
+                vol_t = math.sqrt(max(float(w_tan @ C @ w_tan), 0.0))
+                sh_t = (ret_t - r) / vol_t if vol_t > 1e-15 else 0.0
+                best_sharpe = {
+                    "weights": w_tan,
+                    "expected_return": ret_t,
+                    "volatility": vol_t,
+                    "sharpe": sh_t,
+                    "CVaR": parametric_cvar(ret_t, vol_t, alpha=alpha)["CVaR"],
+                }
+
+    return {"min_variance": frontier[0], "max_sharpe": best_sharpe, "frontier": frontier}
+
+
+def treasury_runway_plan(
+    monthly_net_savings_cents: list[int],
+    monthly_spend_cents: list[int],
+    reserve_cents: int,
+    *,
+    hardware_goal_cents: int = 1349900,
+    gst_inclusive: bool = False,
+    business_deductible: bool = True,
+    piggy_bank_cents: int = 0,
+    annual_risk_free_rate: float = 0.0,
+    curve: ZeroCurve | NSSCurve | None = None,
+    min_runway_months: float = 6.0,
+    alpha: float = 0.95,
+) -> dict:
+    """Connect oLedger integer-cent monthly cashflows to oFinance yield-curve discounting and CVaR runway risk."""
+    if not monthly_spend_cents or not monthly_net_savings_cents:
+        raise Refused("treasury_runway_plan: requires non-empty monthly spend and net savings histories")
+    if reserve_cents < 0 or hardware_goal_cents <= 0:
+        raise Refused("treasury_runway_plan: reserve_cents must be >= 0 and hardware_goal_cents > 0")
+    spends = np.asarray(monthly_spend_cents, dtype=float)
+    savings = np.asarray(monthly_net_savings_cents, dtype=float)
+    avg_burn_cents = int(round(float(np.mean(spends))))
+    avg_save_cents = int(round(float(np.mean(savings))))
+
+    # Alberta 5% GST Input Tax Credit (ITC) recovery for Thoughtscape Inc. business workstation purchases
+    if gst_inclusive:
+        gross_goal_cents = int(hardware_goal_cents)
+        ab_gst_itc_cents = int(round(gross_goal_cents * 5.0 / 105.0)) if business_deductible else 0
+    else:
+        ab_gst_itc_cents = int(round(hardware_goal_cents * 0.05)) if business_deductible else 0
+        gross_goal_cents = int(hardware_goal_cents) + (int(round(hardware_goal_cents * 0.05)) if not business_deductible else ab_gst_itc_cents)
+    net_effective_goal_cents = gross_goal_cents - ab_gst_itc_cents
+
+    deterministic_runway_months = (reserve_cents / avg_burn_cents) if avg_burn_cents > 0 else math.inf
+    safety_floor_cents = int(round(min_runway_months * avg_burn_cents))
+    deployable_surplus_cents = max(0, reserve_cents + max(0, piggy_bank_cents) - safety_floor_cents)
+    remaining_goal_cents = max(0, net_effective_goal_cents - deployable_surplus_cents)
+
+    r_annual = float(curve.zero_rate(1.0)) if curve is not None else float(annual_risk_free_rate)
+    r_month = math.expm1(r_annual / 12.0)
+
+    if remaining_goal_cents == 0:
+        months_det = 0
+        months_yield = 0
+        pv_goal_cents = net_effective_goal_cents
+    elif avg_save_cents <= 0 and r_month <= 0.0:
+        months_det = None
+        months_yield = None
+        pv_goal_cents = net_effective_goal_cents
+    else:
+        months_det = math.ceil(remaining_goal_cents / avg_save_cents) if avg_save_cents > 0 else None
+        bal = float(deployable_surplus_cents)
+        m_cnt = 0
+        while bal + 1e-6 < net_effective_goal_cents and m_cnt < 1200:
+            bal = bal * (1.0 + r_month) + avg_save_cents
+            m_cnt += 1
+        months_yield = m_cnt if bal + 1e-6 >= net_effective_goal_cents else None
+        T_goal = (months_yield or 0) / 12.0
+        df_goal = float(curve.df(T_goal)) if curve is not None else math.exp(-r_annual * T_goal)
+        pv_goal_cents = int(round(net_effective_goal_cents * df_goal))
+
+    # Monthly Cashflow-at-Risk (CVaR_alpha) on monthly net savings (in CAD)
+    cvar_res = historical_cvar(savings / 100.0, alpha=alpha, wealth=1.0)
+    mu_m = float(np.mean(savings / 100.0))
+    sd_m = float(np.std(savings / 100.0, ddof=1)) if len(savings) > 1 else 0.0
+    param_cvar = parametric_cvar(mu_m, sd_m, alpha=alpha, horizon=1.0, wealth=1.0)["CVaR"]
+
+    return {
+        "avg_monthly_burn_cents": avg_burn_cents,
+        "avg_monthly_net_savings_cents": avg_save_cents,
+        "deterministic_runway_months": deterministic_runway_months,
+        "safety_floor_cents": safety_floor_cents,
+        "gross_goal_cents": gross_goal_cents,
+        "alberta_gst_itc_cents": ab_gst_itc_cents,
+        "net_effective_goal_cents": net_effective_goal_cents,
+        "deployable_surplus_cents": deployable_surplus_cents,
+        "remaining_goal_cents": remaining_goal_cents,
+        "months_to_goal_zero_rate": months_det,
+        "months_to_goal_with_yield": months_yield,
+        "present_value_goal_cents": pv_goal_cents,
+        "monthly_cashflow_cvar_cad": round(cvar_res["CVaR"], 2),
+        "monthly_parametric_cvar_cad": round(param_cvar, 2),
+        "annual_risk_free_rate": r_annual,
+    }
 
 
 # --- command line ------------------------------------------------------------------------------------------------------------

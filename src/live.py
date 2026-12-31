@@ -116,6 +116,18 @@ bundle("heston_lewis_fit", HL, ("heston_lewis", HL, ["", "v0", "kappa", "theta",
 one("merton_lewis", "S K T r q sigma lam muj sigj u", [*GREEKS, "K", "K K", "lam", "muj", "sigj"])
 one("kou_lewis", "S K T r q sigma lam p eta1 eta2 u", [*GREEKS, "K", "K K", "lam"])
 bundle("fp_heston", "v kappa theta xi rho", ("fp_y_mu", "v kappa theta xi rho", [""]), ("fp_y_a", "v rho", [""]))
+bundle("bs_iv_jet", "S K T r q sigma phi", ("bs", "S K T r q sigma phi", ["", "sigma", "sigma sigma", "sigma sigma sigma"]))
+GREEKS_GK = ["", "S", "S S", "sigma", "T", "rd", "rf", "S sigma", "sigma sigma"]
+one("gk", "S K T rd rf sigma phi", [*GREEKS_GK, "K", "K K"])
+NSS_P = "T nb0 nb1 nb2 nb3 tau1 tau2"
+bundle("nss", NSS_P,
+       ("nss_yield", NSS_P, ["", "nb0", "nb1", "nb2", "nb3", "tau1", "tau2", "T"]),
+       ("nss_fwd", NSS_P, [""]),
+       ("nss_df", NSS_P, ["", "T", "T T", "nb0"]))
+one("bond_cf_pv", "cf T y", ["", "y", "y y"])
+bundle("gauss_tail", "mu sigma T za tailp",
+       ("gauss_var", "mu sigma T za", ["", "mu", "sigma", "T"]),
+       ("gauss_cvar", "mu sigma T za tailp", ["", "mu", "sigma", "T"]))
 
 ON_GPU = {"gbm_step", "cev_step", "cev_w", "cev_zero", "qe_step", "qe_logS", "jump_step", "sabr_step", "ou_step"}
 

@@ -1,7 +1,7 @@
 // The pricing engine in float64 JavaScript: closed forms, Fourier, PDEs, Monte Carlo, hedging and calibration.
 // The same engine as src/ofinance.py, on the same random numbers; every law and derivative comes from sel/stochastic.sel.
 import * as k from './stochastic.sel.mjs';
-import {ninv, ncdf, lgamma} from './special.mjs';
+import {erfc, ninv, ncdf, lgamma} from './special.mjs';
 import {SOBOL} from './tables.mjs';
 import {Refused, RATES, VANILLA, DEFAULTS} from './deck.mjs';
 
@@ -10,6 +10,11 @@ const zeros = n => new Float64Array(n);
 const phiOf = g => g.kind.endsWith('call') ? 1 : -1;
 export const NAMES = ['PV', 'Delta', 'Gamma', 'Vega', 'Theta', 'Rho', 'Vanna', 'Volga'];
 const greeks = o => { const g = {}; NAMES.forEach((n, i) => { g[n] = o[i]; }); g.Theta = -g.Theta; return g; };
+export const NAMES_GK = ['PV', 'Delta', 'Gamma', 'Vega', 'Theta', 'Rho', 'Rho_f', 'Vanna', 'Volga'];
+export function garmanKohlhagen(S, K, T, rd, rf, sigma, phi = 1) {
+  const o = k.gk(S, K, T, rd, rf, sigma, phi), g = {};
+  NAMES_GK.forEach((n, i) => { g[n] = o[i]; }); g.Theta = -g.Theta; return g;
+}
 
 // --- closed forms and Fourier ---
 
@@ -42,7 +47,7 @@ export function closed(m, g, assets, corr) {
     if (what.startsWith('digital')) return greeks(k.bs_digital(S, K, T, r, q, s, phi));
     if (what.startsWith('asian')) return g.avg === 'geom' ? greeks(k.geo_asian(S, K, T, r, q, s, phi, g.obs)) : null;
     if (what.startsWith('lookback')) return abs(r - q) < 1e-6 ? null : greeks(K ? k.look_fixed(S, K, T, r, q, s, phi) : k.look_float(S, T, r, q, s, phi));
-    return greeks(k.bs(S, K, T, r, q, s, phi));
+    return m.fx ? garmanKohlhagen(S, K, T, m.rd, m.rf, s, phi) : greeks(k.bs(S, K, T, r, q, s, phi));
   }
   if ('B' in g || !['call', 'put', 'digital-call', 'digital-put'].includes(what)) return null;
   if (kind === 'sabr') return sabrPrice(m, g);
@@ -120,16 +125,29 @@ function closedRates(m, g) {
 
 // --- implied volatility ---
 
+function otmTailJet(F, K, T, D, s, side) {
+  const rt = sqrt(T), sv = s * rt, lk = log(F / K), d1 = lk / sv + 0.5 * sv, d2 = d1 - sv, r2 = Math.SQRT2;
+  const p = side * D * (F * 0.5 * erfc(-side * d1 / r2) - K * 0.5 * erfc(-side * d2 / r2));
+  const ve = D * F * exp(-0.5 * d1 * d1) * rt / sqrt(2 * PI);
+  const vo = ve * d1 * d2 / s, ul = ve * ((d1 * d2 - 1) * d1 * d2 - (d1 * d1 + d2 * d2)) / (s * s);
+  return [p, ve, vo, ul];
+}
+
 export function impliedVol(price, S, K, T, r, q, phi) {
   const F = S * exp((r - q) * T), D = exp(-r * T), lo = D * max(phi * (F - K), 0), hi = D * (phi > 0 ? F : K);
   if (!(lo < price && price < hi)) throw new Refused(`no implied volatility: the price ${price} is outside (${lo}, ${hi})`);
-  const side = K >= F ? 1 : -1, target = side !== phi ? price - D * phi * (F - K) : price;
-  let s = max(sqrt(2 * abs(log(F / K)) / T), 2.5 * target / (D * sqrt(F * K * T))), a = 1e-6, b = 1e3;
+  const side = K >= F ? 1 : -1, target = side !== phi ? price - D * phi * (F - K) : price, lk = abs(log(F / K));
+  let s = max(sqrt(2 * lk / T), 2.5 * target / (D * sqrt(F * K * T)), 1e-6), a = 1e-8, b = 1e3;
   for (let i = 0; i < 80; i++) {
-    const [p, ve, vo] = k.bs_pv(S, K, T, r, q, s, side);
+    let [p, ve, vo, ul] = lk / max(s * sqrt(T), 1e-30) > 3.8 ? otmTailJet(F, K, T, D, s, side) : k.bs_iv_jet(S, K, T, r, q, s, side);
+    if (p <= 0 || ve <= 0) [p, ve, vo, ul] = otmTailJet(F, K, T, D, s, side);
     if (p > target) b = s; else a = s;
     let next = -1;
-    if (p > 0 && ve > 0) { const f1 = ve / p, step = log(p / target) / f1; next = s - step / max(0.5, 1 - 0.5 * step * (vo / ve - f1)); }
+    if (p > 0 && ve > 0) {
+      const f0 = log(p / target), f1 = ve / p, f2 = vo / p - f1 * f1, f3 = ul / p - 3 * f1 * f2 - f1 * f1 * f1;
+      const step = f0 / f1, r2 = f2 / f1, r3 = f3 / f1, num = 1 - 0.5 * step * r2, den = 1 - step * r2 + (step * step / 6) * r3;
+      next = s - (den > 0.25 && num > 0.1 ? step * (num / den) : step / max(0.5, 1 - 0.5 * step * r2));
+    }
     if (abs(next - s) < 1e-14 * s) return next;
     if (!(a < next && next < b)) next = sqrt(a * b);
     s = next;

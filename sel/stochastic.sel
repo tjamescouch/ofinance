@@ -200,6 +200,8 @@ bs(S, K, T, r, q, sigma, phi) =
   phi * (S * exp(0.0 - q * T) * ncdf(phi * d1) - K * exp(0.0 - r * T) * ncdf(phi * (d1 - sigma * sqrt(T))))
   where d1 = bs_d1(S, K, T, r, q, sigma)
 bs_digital(S, K, T, r, q, sigma, phi) = exp(0.0 - r * T) * ncdf(phi * (bs_d1(S, K, T, r, q, sigma) - sigma * sqrt(T)))
+-- Garman-Kohlhagen FX spot option: S is domestic per foreign unit, rd domestic rate, rf foreign rate.
+gk(S, K, T, rd, rf, sigma, phi) = bs(S, K, T, rd, rf, sigma, phi)
 -- The same over a CEV path's last step, with the volatility held at its value where the step starts.
 cev_last(S, K, dt, r, q, sigma, beta, Sref, phi) = bs(S, K, dt, r, q, sigma * exp((beta - 1.0) * log(S / Sref)), phi)
 cev_last_digital(S, K, dt, r, q, sigma, beta, Sref, phi) = bs_digital(S, K, dt, r, q, sigma * exp((beta - 1.0) * log(S / Sref)), phi)
@@ -367,3 +369,21 @@ kou_lewis(S, K, T, r, q, sigma, lam, p, eta1, eta2, u) =
 -- y = log(S/F) - (rho/xi) v has no noise in common with v, so its Fokker-Planck operator has no cross term.
 fp_y_mu(v, kappa, theta, xi, rho) = 0.0 - 0.5 * v - rho / xi * ou_mu(v, kappa, theta)
 fp_y_a(v, rho) = 0.5 * (1.0 - rho * rho) * v
+
+-- 11. Yield curves, bond discounting and parametric Expected Shortfall --------------------------------
+-- Nelson-Siegel-Svensson spot yield y(T), discount factor P(T), and instantaneous forward f(T) = '[T](T y(T)).
+nss_l1(T, tau) = grow(0.0 - T / tau)
+nss_l2(T, tau) = nss_l1(T, tau) - exp(0.0 - T / tau)
+nss_yield(T, nb0, nb1, nb2, nb3, tau1, tau2) =
+  nb0 + nb1 * nss_l1(T, tau1) + nb2 * nss_l2(T, tau1) + nb3 * nss_l2(T, tau2)
+nss_ty(T, nb0, nb1, nb2, nb3, tau1, tau2) = T * nss_yield(T, nb0, nb1, nb2, nb3, tau1, tau2)
+nss_fwd(T, nb0, nb1, nb2, nb3, tau1, tau2) = '[T] nss_ty(T, nb0, nb1, nb2, nb3, tau1, tau2)
+nss_df(T, nb0, nb1, nb2, nb3, tau1, tau2) = exp(0.0 - nss_ty(T, nb0, nb1, nb2, nb3, tau1, tau2))
+
+-- Continuous-compounded cashflow PV: '[y] and '[y]'[y] give exact analytical DV01, duration and convexity.
+bond_cf_pv(cf, T, y) = cf * exp(0.0 - y * T)
+
+-- Parametric Gaussian VaR and Expected Shortfall (CVaR_alpha), with standard normal density npdf(z) = '[z] ncdf(z).
+npdf(z) = '[z] ncdf(z)
+gauss_var(mu, sigma, T, za) = 0.0 - mu * T + sigma * sqrt(T) * za
+gauss_cvar(mu, sigma, T, za, tailp) = 0.0 - mu * T + sigma * sqrt(T) * npdf(za) / tailp

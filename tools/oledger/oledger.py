@@ -371,5 +371,100 @@ class LocalLedgerDB:
             "piggy_bank": self.piggy_bank_summary(),
         }
 
+    def monthly_cashflows(self) -> list[dict[str, object]]:
+        """Exact chronological integer-cent monthly ledger breakdown (internal CIBC transfers netted out)."""
+        tx_rows = self._conn.execute(
+            "SELECT date, cents, category, business_deductible FROM transactions ORDER BY date ASC"
+        ).fetchall()
+        piggy_rows = self._conn.execute(
+            "SELECT date, delta_cents FROM piggy_events ORDER BY date ASC"
+        ).fetchall()
+        months: dict[str, dict[str, int]] = {}
+
+        def ensure(ym: str) -> dict[str, int]:
+            if ym not in months:
+                months[ym] = {
+                    "income_cents": 0,
+                    "real_spend_cents": 0,
+                    "deductible_cents": 0,
+                    "piggy_delta_cents": 0,
+                }
+            return months[ym]
+
+        for dt, cents, cat, biz in tx_rows:
+            if cat == "Internal Transfer":
+                continue
+            bucket = ensure(dt[:7])
+            if cents > 0:
+                bucket["income_cents"] += int(cents)
+            else:
+                outflow = -int(cents)
+                bucket["real_spend_cents"] += outflow
+                if biz:
+                    bucket["deductible_cents"] += outflow
+
+        for dt, dc in piggy_rows:
+            ensure(dt[:7])["piggy_delta_cents"] += int(dc)
+
+        out: list[dict[str, object]] = []
+        for ym in sorted(months):
+            b = months[ym]
+            net_c = b["income_cents"] - b["real_spend_cents"]
+            itc_c = int(round(b["deductible_cents"] * (5.0 / 105.0)))
+            out.append({
+                "month": ym,
+                "income_cents": b["income_cents"],
+                "real_spend_cents": b["real_spend_cents"],
+                "net_savings_cents": net_c,
+                "deductible_cents": b["deductible_cents"],
+                "ab_gst_itc_cents": itc_c,
+                "piggy_delta_cents": b["piggy_delta_cents"],
+            })
+        return out
+
+    def workstation_runway_projection(
+        self,
+        reserve_cents: int,
+        *,
+        goal_name: str = "Thoughtscape 512 GB Workstation",
+        hardware_goal_cents: int = 1349900,
+        gst_inclusive: bool = False,
+        business_deductible: bool = True,
+        annual_risk_free_rate: float = 0.0375,
+        curve=None,
+        min_runway_months: float = 6.0,
+        alpha: float = 0.95,
+    ) -> dict[str, object]:
+        """Deterministic savings runway, Alberta 5% GST ITC tax shield, and CVaR-aware 512 GB workstation projection."""
+        import sys
+        src_dir = str(pathlib.Path(__file__).resolve().parents[2] / "src")
+        if src_dir not in sys.path:
+            sys.path.insert(0, src_dir)
+        import ofinance as _of
+
+        monthly = self.monthly_cashflows()
+        if not monthly:
+            raise ValueError("workstation_runway_projection requires at least one month of ledger transactions")
+        pb = self.piggy_bank_summary()
+        plan = _of.treasury_runway_plan(
+            [int(m["net_savings_cents"]) for m in monthly],
+            [int(m["real_spend_cents"]) for m in monthly],
+            int(reserve_cents),
+            hardware_goal_cents=int(hardware_goal_cents),
+            gst_inclusive=gst_inclusive,
+            business_deductible=business_deductible,
+            piggy_bank_cents=int(pb["balance_cents"]),
+            annual_risk_free_rate=float(annual_risk_free_rate),
+            curve=curve,
+            min_runway_months=float(min_runway_months),
+            alpha=float(alpha),
+        )
+        return {
+            "goal_name": goal_name,
+            "months_observed": len(monthly),
+            "piggy_bank_balance_cents": int(pb["balance_cents"]),
+            **plan,
+        }
+
     def close(self) -> None:
         self._conn.close()

@@ -4,7 +4,7 @@ export class Refused extends Error {}
 
 const EQ = {S0: 100, r: 0, q: 0};
 export const MODELS = {
-  gbm: {...EQ, sigma: null}, cev: {...EQ, sigma: null, beta: null},
+  gbm: {...EQ, sigma: null}, gk: {S0: 1, rd: 0, rf: 0, sigma: null}, cev: {...EQ, sigma: null, beta: null},
   heston: {...EQ, v0: null, kappa: null, theta: null, xi: null, rho: null},
   sabr: {...EQ, alpha: null, beta: null, rho: null, nu: null},
   merton: {...EQ, sigma: null, lambda: null, muJ: null, sigmaJ: null},
@@ -62,7 +62,9 @@ export function parse(text) {
     if (head === '.model') {
       const kind = plain[0] ?? '';
       if (!Object.hasOwn(MODELS, kind)) no(`${at}: unknown model '${kind}' (known: ${Object.keys(MODELS).join(', ')})`);
-      deck.model = {kind, ...fields(kv, MODELS[kind], `${at} ${kind}`)}; deck.spans['.model'] = spans;
+      const rawM = fields(kv, MODELS[kind], `${at} ${kind}`);
+      deck.model = kind === 'gk' ? {kind: 'gbm', fx: true, S0: rawM.S0, r: rawM.rd, q: rawM.rf, rd: rawM.rd, rf: rawM.rf, sigma: rawM.sigma} : {kind, ...rawM};
+      deck.spans['.model'] = spans;
     } else if (head === '.asset') {
       if (!plain.length) no(`${at}: needs a name`);
       deck.assets.push({name: plain[0], ...fields(kv, {S0: null, q: 0, sigma: null, w: 1}, `${at} ${plain[0]}`)});
