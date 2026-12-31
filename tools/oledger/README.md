@@ -1,0 +1,18 @@
+# oLedger — 100% Offline Local-First CIBC Expense, Subscription & Alberta GST Tracker
+
+Zero cloud dependencies, zero Plaid/screen-scraping tokens, and exact integer-cent accounting for Canadian CIBC Chequing and Visa CSV/QFX exports.
+
+## Mathematical Invariant (TeX + SEL)
+
+```math
+\Delta \mathrm{NetWorth} \;=\; \sum_{t \notin \mathcal{T}_{\mathrm{internal}}} c_t, \qquad \mathrm{ITC}_{\mathrm{AB}}(c_t) \;=\; \left\lfloor \frac{|c_t| \cdot 5}{105} + \frac{1}{2} \right\rfloor
+```
+
+```sel
+match_transfers = @ sum_{(i,j)} |dt(i,j)| * ?P[i,j]   where c[i] + c[j] == 0, ?P[i,j] in {0,1}
+```
+
+- **Exact integer cents ():** Eliminates IEEE-754 floating-point drift across multi-year ledgers.
+- **Internal CIBC transfer netting:** Pairs offsetting Chequing <-> Visa / Savings transfers within a 3-day window so credit-card payoffs are never double-counted.
+- **5% Alberta GST Input Tax Credit (ITC) estimator:** Flags eligible Softscape Inc. software, hardware, and cloud receipts ( tax-included extraction).
+- **Recurring AI & SaaS subscription detector:** Highlights monthly burn across Google AI Ultra, Anthropic, GitHub, domains, and utilities.
