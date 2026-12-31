@@ -16,6 +16,7 @@ from __future__ import annotations
 import collections
 import csv
 import dataclasses
+import datetime
 import hashlib
 import io
 import os
@@ -45,6 +46,9 @@ MERCHANT_CLEAN_RE = re.compile(
     re.I,
 )
 STORE_NUM_RE = re.compile(r"\s+#\d+.*$|\s+\d{4,}.*$|\s+CALGARY\s+AB.*$", re.I)
+UBER_PIGGY_RE = re.compile(r"\bUBER\b|UBEREATS|SKIPTHEDISHES|DOORDASH", re.I)
+DEFAULT_DELIVERY_BENCHMARK_CENTS = 3200  # $32.00 CAD typical Calgary Uber Eats order
+DEFAULT_CHEAP_MEAL_COST_CENTS = 700      # $7.00 CAD home-cooked meal cost -> +$25.00 CAD saved
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,6 +199,17 @@ class LocalLedgerDB:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS piggy_events (
+                event_id TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                note TEXT NOT NULL,
+                delta_cents INTEGER NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     def ingest(self, txs: Iterable[Transaction]) -> dict[str, int]:
@@ -212,9 +227,98 @@ class LocalLedgerDB:
                 )
                 if cur.rowcount > 0:
                     inserted += 1
+                    # Automatic Piggy Bank rule: any Uber / food-delivery outflow deducts directly from the Piggy Bank!
+                    if t.cents < 0 and UBER_PIGGY_RE.search(t.raw_desc):
+                        self._conn.execute(
+                            """
+                            INSERT OR IGNORE INTO piggy_events (event_id, date, kind, note, delta_cents)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (f"tx:{t.tx_id}", t.date, "uber_deduction", f"{t.merchant} ({t.account})", t.cents),
+                        )
                 else:
                     skipped += 1
         return {"inserted": inserted, "duplicates_skipped": skipped}
+
+    def log_cheap_meal(
+        self,
+        note: str,
+        *,
+        meal_cost_cents: int = DEFAULT_CHEAP_MEAL_COST_CENTS,
+        benchmark_delivery_cents: int = DEFAULT_DELIVERY_BENCHMARK_CENTS,
+        date: str | None = None,
+        event_id: str | None = None,
+    ) -> dict[str, object]:
+        """Credit the Piggy Bank for cooking a low-cost meal at home instead of ordering delivery."""
+        dt = _norm_date(date) if date else datetime.date.today().isoformat()
+        saved_cents = max(0, int(benchmark_delivery_cents) - int(meal_cost_cents))
+        eid = event_id or ("meal:" + hashlib.sha256(f"{dt}|{note}|{saved_cents}".encode("utf-8")).hexdigest()[:16])
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO piggy_events (event_id, date, kind, note, delta_cents)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (eid, dt, "cheap_meal_deposit", note.strip() or "Home-cooked meal", saved_cents),
+            )
+        return self.piggy_bank_summary()
+
+    def log_uber_deduction(
+        self,
+        note: str,
+        spend_cents: int,
+        *,
+        date: str | None = None,
+        event_id: str | None = None,
+    ) -> dict[str, object]:
+        """Manually deduct an Uber / delivery order from the Piggy Bank before CIBC statement import."""
+        dt = _norm_date(date) if date else datetime.date.today().isoformat()
+        deduct = -abs(int(spend_cents))
+        eid = event_id or ("uber:" + hashlib.sha256(f"{dt}|{note}|{deduct}".encode("utf-8")).hexdigest()[:16])
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO piggy_events (event_id, date, kind, note, delta_cents)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (eid, dt, "uber_deduction", note.strip() or "Uber order", deduct),
+            )
+        return self.piggy_bank_summary()
+
+    def piggy_bank_summary(self) -> dict[str, object]:
+        rows = self._conn.execute(
+            "SELECT event_id, date, kind, note, delta_cents FROM piggy_events ORDER BY date ASC, rowid ASC"
+        ).fetchall()
+        bal = 0
+        saved_c = 0
+        deducted_c = 0
+        meals = 0
+        ubers = 0
+        recent = []
+        for eid, dt, kind, note, dc in rows:
+            bal += dc
+            if dc >= 0:
+                saved_c += dc
+                meals += 1
+            else:
+                deducted_c += -dc
+                ubers += 1
+            recent.append({
+                "event_id": eid,
+                "date": dt,
+                "kind": kind,
+                "note": note,
+                "delta_cad": round(dc / 100.0, 2),
+            })
+        return {
+            "balance_cents": bal,
+            "balance_cad": round(bal / 100.0, 2),
+            "home_meals_count": meals,
+            "total_saved_cad": round(saved_c / 100.0, 2),
+            "uber_orders_count": ubers,
+            "total_uber_deducted_cad": round(deducted_c / 100.0, 2),
+            "recent_events": recent[-10:],
+        }
 
     def report(self) -> dict[str, object]:
         rows = self._conn.execute(
@@ -264,6 +368,7 @@ class LocalLedgerDB:
             "est_alberta_5pct_gst_itc_cad": round(est_ab_gst_itc_cents / 100.0, 2),
             "spend_by_category_cad": {k: round(v / 100.0, 2) for k, v in by_cat.most_common()},
             "recurring_subscriptions": recurring,
+            "piggy_bank": self.piggy_bank_summary(),
         }
 
     def close(self) -> None:

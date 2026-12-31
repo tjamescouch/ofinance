@@ -63,6 +63,29 @@ class OLedgerTests(unittest.TestCase):
         self.assertEqual(txs[0].cents, -4000)
         self.assertEqual(txs[0].category, "Transport & Fuel")
 
+    def test_cheap_meal_piggy_bank_deposit_and_automatic_uber_deduction(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = LocalLedgerDB(Path(td) / "piggy.sqlite")
+            # 1) Cook two cheap meals at home (+$25.00 CAD each = +$50.00 CAD)
+            db.log_cheap_meal("Meal one", date="2001-03-01")
+            s1 = db.log_cheap_meal("Meal two", meal_cost_cents=350, benchmark_delivery_cents=1850, date="2001-03-01")
+            self.assertEqual(s1["home_meals_count"], 2)
+            self.assertEqual(s1["balance_cad"], 40.00)  # $25.00 + $15.00
+
+            # 2) Importing a CIBC Visa CSV with an Uber Eats & Uber Trip charge automatically deducts both!
+            uber_csv = '''2001-03-01,"UBER *EATS HELP.UBER.COM",30.00, ,"0000********0000"
+2001-03-01,"UBER *TRIP HELP.UBER.COM",15.00, ,"0000********0000"
+'''
+            db.ingest(parse_cibc_csv(uber_csv, "CIBC-Visa"))
+            # Re-importing the same statement must NOT double-deduct!
+            db.ingest(parse_cibc_csv(uber_csv, "CIBC-Visa"))
+
+            pb = db.report()["piggy_bank"]
+            self.assertEqual(pb["uber_orders_count"], 2)
+            self.assertEqual(pb["total_uber_deducted_cad"], 45.00)
+            self.assertEqual(pb["balance_cad"], -5.00)  # $40.00 - $45.00 = -$5.00
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
