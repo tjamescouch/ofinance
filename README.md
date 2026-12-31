@@ -41,7 +41,7 @@ This repository is specified in [OWL](https://github.com/tjamescouch/owl):
 - [`owl/components/surface-calibrator.md`](owl/components/surface-calibrator.md) — differentiable Heston/SABR/SVI surface calibration and butterfly/calendar arbitrage checks
 - [`owl/components/trading-desk-workbench.md`](owl/components/trading-desk-workbench.md) — monochrome phosphor path/density scope, 3D smile viewer, delta-hedge P&L simulator, and ARIA DOM payoff diagram
 - [`owl/behaviors/model-to-risk-surface.md`](owl/behaviors/model-to-risk-surface.md) — interactive model-to-Greeks workflow
-- [`owl/behaviors/differential-verification.md`](owl/behaviors/differential-verification.md) — 250-deck `QuantLib` differential oracle, Fokker–Planck vs Itô duality, and hedging convergence checks
+- [`owl/behaviors/differential-verification.md`](owl/behaviors/differential-verification.md) — 300-deck `QuantLib` differential oracle, Fokker–Planck vs Itô duality, and hedging convergence checks
 - [`owl/constraints.md`](owl/constraints.md) — single-source `.sel` stochastic calculus, zero-backend browser stack, and layout rules
 
 ## License

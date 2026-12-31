@@ -24,6 +24,7 @@ REFUSED = {
     SABR + "A 1 call K=100 T=1 barrier=up-out B=120 rebate=2": "rebates are unsupported under sabr", SABR + "A 1 put K=100 T=1 ex=american": "early exercise is unsupported under sabr",
     CEV % "1.5": "beta above 1 is unsupported", CEV % "1.0001": "beta above 1 is unsupported", CEV % "0": "beta must be in (0, 1]",
     SABR + "A 1 call K=100 T=1\nB 1 call K=100 T=2": "same T", HESTON.replace("-0.7", "-1") + CALL: "rho must be inside (-1, 1)",
+    ".model cir r0=-0.01 kappa=0.5 theta=0.04 sigma=0.05\nZ 1 zcb T=1": "r0 must not be negative",
     BASKET + ".corr X Y 0.9\n.corr Y Z 0.9\n.corr X Z -0.9\nA 1 basket-call K=290 T=1": "not positive semidefinite (eigenvalue -0.8", BASKET + ".corr X Y 1.2\nA 1 basket-call K=290 T=1": "outside [-1, 1]",
 }
 

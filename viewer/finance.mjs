@@ -77,7 +77,7 @@ const [GX, GW] = (() => {    // 16-point Gauss-Legendre by Newton's method
 
 function quadrature(f, logM) {
   let total = null, scale, lo = 0, hi = 1;
-  while (hi <= 65536) {
+  while (hi <= 16777216) {    // short-dated, low-vol Fourier tails die only far past the old 65536 cutoff
     const cells = 1 + Math.trunc((hi - lo) * abs(logM) / 6), half = (hi - lo) / cells / 2;
     let size = null;
     for (let c = 0; c < cells; c++) for (let i = 0; i < 16; i++) {
@@ -227,10 +227,16 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
     const out = pde1d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nt, surface), van = pde1d(m, plain, nx, nt, surface);
     return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega', 'Rho', 'Theta']);
   }
-  const {r, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg), n = nx;
+  const {r, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg); let n = nx;
   let wide = 6.5 * m.sigma * sqrt(T) + abs(m.r - m.q) * T;
   const jumpy = JUMPS.has(m.kind);
   if (m.kind === 'cev') wide *= 1.6; else if (jumpy) wide *= guide(m, T)() / m.sigma;
+  let nUse = n;
+  if (jumpy) {    // heavy jump tails, especially Kou with eta1 near 1, land far outside a grid sized for diffusion alone
+    const reach = m.kind === 'merton' ? abs(m.muJ) + 8 * max(m.sigmaJ, 1e-9) : 27 / min(m.eta1, m.eta2);
+    if (reach > 2 * wide) { const wider = min(max(wide, reach), 6); nUse = min(5000, max(n, Math.round(n * wider / wide))); wide = wider; }
+  }
+  n = nUse;
   let lo = min(x0, log(K)) - wide, hi = max(x0, log(K)) + wide;
   const zero = reachesZero(m);    // zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one
   if (zero) { lo = max(lo, min(x0 + nearZero(m, T), log(K / 1e3))); hi = min(hi, x0 + upper(m, max(x0, log(K)) - x0, wide)); }

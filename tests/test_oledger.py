@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from oledger import LocalLedgerDB, parse_cibc_csv, parse_qfx
+from oledger import LocalLedgerDB, parse_cibc_csv, parse_qfx, _to_cents, _norm_date
 
 
 # Invented transactions: round amounts, dates in 2001, a card number of zeros. Never paste a real statement here.
@@ -84,6 +84,25 @@ class OLedgerTests(unittest.TestCase):
             self.assertEqual(pb["uber_orders_count"], 2)
             self.assertEqual(pb["total_uber_deducted_cad"], 45.00)
             self.assertEqual(pb["balance_cad"], -5.00)  # $40.00 - $45.00 = -$5.00
+            db.close()
+
+    def test_cents_dates_interest_charges_and_gst_use_decimal_money(self):
+        self.assertEqual(_to_cents("1.005"), 101)
+        self.assertEqual(_to_cents("19.99"), 1999)
+        self.assertEqual(_to_cents("1.225"), 123)
+        self.assertEqual(_norm_date("01/02/2001"), "2001-01-02")
+        with self.assertRaises(ValueError):
+            _norm_date("13/02/2001")
+        with self.assertRaises(ValueError):
+            _norm_date("2001-02-29")
+        charge = parse_cibc_csv('2001-01-20,"INTEREST CHARGE",25.00,\n')[0]
+        self.assertEqual(charge.cents, -2500)
+        self.assertNotEqual(charge.category, "Income")
+        with tempfile.TemporaryDirectory() as td:
+            db = LocalLedgerDB(Path(td) / "gst.sqlite")
+            db.ingest(parse_cibc_csv('2001-01-03,"GITHUB",21.00, ,"0000********0000"\n2001-01-05,"CLOUDFLARE",10.00, ,"0000********0000"\n', "CIBC-Visa"))
+            # floor(|c| * 5 / 105 + 1/2) on each business outflow: 21.00 -> 1.00, 10.00 -> 0.48
+            self.assertEqual(db.report()["est_alberta_5pct_gst_itc_cad"], 1.48)
             db.close()
 
 

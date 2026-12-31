@@ -151,6 +151,25 @@ def test_pathwise_greeks_match_common_random_numbers_path_by_path():
         assert adj[name].var() < ((pay(**{name: m[name] + h}) - other) / (2 * h)).var() / 100
 
 
+def test_short_dated_low_vol_fourier_matches_black_scholes():
+    """The Lewis integrand dies slowly when sigma^2 T is tiny; the quadrature has to follow it."""
+    text = ".model merton S0=100 r=0 q=0 sigma=0.01 lambda=0 muJ=0 sigmaJ=0.1\nC 1 call K=100 T=1e-6\n.mc paths=64 steps=4\n"
+    ours, theirs = book(text)["legs"]["C"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["C"]
+    want = f.closed({"kind": "gbm", "S0": 100.0, "r": 0.0, "q": 0.0, "sigma": 0.01}, {"kind": "call", "K": 100.0, "T": 1e-6, "ex": "european"})
+    assert ours["closed"]["PV"] == pytest.approx(want["PV"], rel=1e-7)
+    assert theirs["closed"]["PV"] == pytest.approx(want["PV"], rel=1e-7)
+
+
+@pytest.mark.parametrize("eta1, tol", [(1.01, 0.05), (1.05, 5e-4), (1.5, 5e-4)])
+def test_kou_pde_stays_with_fourier_when_the_up_tail_is_heavy(eta1, tol):
+    text = f".model kou S0=100 r=0.01 q=0 sigma=0.2 lambda=0.2 p=0.3 eta1={eta1} eta2=5\nC 1 call K=100 T=1\n.mc paths=64 steps=4\n"
+    ours, theirs = book(text)["legs"]["C"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["C"]
+    assert abs(ours["pde"]["PV"] - ours["closed"]["PV"]) < tol
+    assert theirs["pde"]["PV"] == pytest.approx(ours["pde"]["PV"], rel=1e-6, abs=1e-6)
+    if eta1 <= 2:
+        assert any("eta1" in n and "Monte Carlo" in n for n in f.parse(text)["notices"])
+
+
 @pytest.mark.parametrize("T", [0.02, 0.25, 1])
 @pytest.mark.parametrize("model", ["merton", "kou"])
 def test_the_jump_pde_against_fourier(model, T):

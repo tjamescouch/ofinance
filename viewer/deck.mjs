@@ -136,6 +136,7 @@ function check(deck, pairs) {
   if (deck.mc.steps > 2000 || deck.pde.nx > 5000 || deck.pde.nt > 5000 || deck.pde.nx < 20) no('grid too large or too small (.mc steps <= 2000, .pde nx 20..5000, nt <= 5000)');
   if (kind === 'cev' && m.beta > 1) no('.model cev: beta above 1 is unsupported, because Monte Carlo and the PDE do not agree there');
   if (kind === 'cev' && !(m.beta > 0)) no(`.model cev: beta must be in (0, 1], not ${m.beta}`);
+  if (kind === 'cir' && m.r0 < 0) no(`.model cir: r0 must not be negative, not ${m.r0}`);
   if (kind === 'sabr') {
     if (!(m.beta >= 0 && m.beta <= 1)) no(`.model sabr: beta must be in [0, 1], not ${m.beta}`);
     if (new Set(legs.map(g => g.T)).size > 1) no('.model sabr: every leg must have the same T (each expiry has its own forward and smile)');
@@ -149,6 +150,8 @@ function check(deck, pairs) {
   }
   if ((kind === 'merton' || kind === 'kou') && m.lambda < 0) no(`.model ${kind}: lambda must not be negative`);
   if (kind === 'kou' && (m.eta1 <= 1 || m.p < 0 || m.p > 1)) no('.model kou: needs eta1 > 1 and p in [0, 1]');
+  if (kind === 'kou' && m.eta1 <= 2)
+    deck.notices.push(`Kou eta1 = ${+m.eta1.toPrecision(4)} is at most 2, so E[S^2] is infinite; Monte Carlo means and standard errors are unreliable`);
   if (kind === 'heston' && 2 * m.kappa * m.theta < m.xi ** 2)
     deck.notices.push(`Feller condition violated: 2 kappa theta = ${+(2 * m.kappa * m.theta).toPrecision(4)} < xi^2 = ${+(m.xi ** 2).toPrecision(4)}; the variance touches zero, and is stepped by the quadratic-exponential scheme`);
   if (kind === 'basket') {
