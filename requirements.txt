@@ -4,3 +4,5 @@ pytest>=8.0
 pytest-xdist>=3.5
 # The independent oracle, used only in tests/ (src/ and viewer/ never import it):
 QuantLib>=1.36
+# Interpreter vs generated-kernel agreement (tests/test_audit_numerics.py):
+selection-calculus>=1.5
