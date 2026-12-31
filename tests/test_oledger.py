@@ -45,8 +45,8 @@ class OLedgerTests(unittest.TestCase):
             # The $300.00 CIBC Visa payment from Chequing <-> Visa nets to 0.00 and is NOT counted as spending!
             self.assertEqual(rep["internal_transfers_ignored_net_cad"], 0.00)
             self.assertAlmostEqual(rep["total_real_spend_cad"], 100.00 * 2 + 20.00 * 2 + 10.00 * 2 + 50.00 + 40.00, places=2)
-            # Softscape deductible: GitHub (2x20) + Cloudflare (2x10) + Mouser (40) = 100
-            self.assertAlmostEqual(rep["softscape_deductible_cad"], 100.00, places=2)
+            # Thoughtscape deductible: GitHub (2x20) + Cloudflare (2x10) + Mouser (40) = 100
+            self.assertAlmostEqual(rep["thoughtscape_deductible_cad"], 100.00, places=2)
             self.assertAlmostEqual(rep["est_alberta_5pct_gst_itc_cad"], 100 * 5 / 105, places=1)
             sub_names = [s["merchant"] for s in rep["recurring_subscriptions"]]
             self.assertIn("GITHUB", sub_names)

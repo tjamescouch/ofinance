@@ -14,5 +14,5 @@ match_transfers = @ sum_{(i,j)} |dt(i,j)| * ?P[i,j]   where c[i] + c[j] == 0, ?P
 
 - **Exact integer cents (`int`):** Eliminates IEEE-754 floating-point drift across multi-year ledgers.
 - **Internal CIBC transfer netting:** Pairs offsetting Chequing <-> Visa / Savings transfers within a 3-day window so credit-card payoffs are never double-counted.
-- **5% Alberta GST Input Tax Credit (ITC) estimator:** Flags eligible Softscape Inc. software, hardware, and cloud receipts (`5 / 105` tax-included extraction).
+- **5% Alberta GST Input Tax Credit (ITC) estimator:** Flags eligible Thoughtscape Inc. software, hardware, and cloud receipts (`5 / 105` tax-included extraction).
 - **Recurring AI & SaaS subscription detector:** Highlights monthly burn across Google AI Ultra, Anthropic, GitHub, domains, and utilities.

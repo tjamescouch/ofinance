@@ -8,7 +8,7 @@ Security invariants:
   plus standard Quicken `.QFX` / `.OFX` downloads with SHA-256 idempotent deduplication.
 - Automatically nets internal CIBC Chequing <-> Credit Card bill payments so credit card
   payoffs are never double-counted as expenses.
-- Flags recurring monthly subscriptions and separates Personal vs. Softscape Business
+- Flags recurring monthly subscriptions and separates Personal vs. Thoughtscape Business
   deductible expenses (including 5% Alberta GST Input Tax Credit estimates).
 """
 from __future__ import annotations
@@ -364,7 +364,7 @@ class LocalLedgerDB:
             "total_real_spend_cad": round(spend_cents / 100.0, 2),
             "net_savings_cad": round((income_cents - spend_cents) / 100.0, 2),
             "internal_transfers_ignored_net_cad": round(transfer_net_cents / 100.0, 2),
-            "softscape_deductible_cad": round(biz_spend_cents / 100.0, 2),
+            "thoughtscape_deductible_cad": round(biz_spend_cents / 100.0, 2),
             "est_alberta_5pct_gst_itc_cad": round(est_ab_gst_itc_cents / 100.0, 2),
             "spend_by_category_cad": {k: round(v / 100.0, 2) for k, v in by_cat.most_common()},
             "recurring_subscriptions": recurring,
