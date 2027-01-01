@@ -537,12 +537,13 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     x = lo + h * np.arange(n + 1)
     S = np.exp(x)
     mu, mus, mur, a, as_ = coefs(m, x)
-    g = math.exp(h)
+    g, comp = math.exp(h), 0.0
     if jumpy:
         law, above, below = jump_law(m, h, n)
         far = len(law) // 2
-        # of the weights themselves, so that the grid prices a forward exactly
+        # of the weights themselves, so that the grid prices a forward exactly; implicit in the drift, or a heavy tail makes the step unstable
         comp = m["lambda"] * (law @ np.exp(h * np.arange(-far, far + 1)) + above[0] * above[1] + below[0] * below[1] - 1)
+        mu = mu - comp
 
     def differences(mu, a, r):
         down, up = level_differences(mu, a, h)
@@ -572,14 +573,12 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         return out
 
     def jumped(v, up, dn):
-        """lambda (E[V(x + J)] - V) less its compensator's drift, with V continued past the ends as `close` does: nothing for a V
-        linear in S."""
+        """lambda (E[V(x + J)] - V), with V continued past the ends as `close` does. The compensator sits in the drift."""
         past_up = lambda s: up + 0 * s if up_b else v[-1] + (v[-1] - v[-2]) * (s / S[n - 1] - 1) / (1 - 1 / g)
         past_dn = lambda s: dn + 0 * s if down_b else v[0] + (v[1] - v[0]) * (s / S[1] - 1) / (g - 1)
         out = np.arange(1, far + 1) * h
         near = np.convolve(np.r_[past_dn(S[1] * np.exp(-out[::-1])), v, past_up(S[n - 1] * np.exp(out))], law[::-1], "valid")
-        slope = (np.r_[v[1:], past_up(S[n])] - np.r_[past_dn(S[0]), v[:-1]]) / (g - 1 / g)
-        return m["lambda"] * (near + above[0] * past_up(S[1:n] * above[1]) + below[0] * past_dn(S[1:n] * below[1]) - v) - comp * slope
+        return m["lambda"] * (near + above[0] * past_up(S[1:n] * above[1]) + below[0] * past_dn(S[1:n] * below[1]) - v)
 
     by_step = {}
 
@@ -653,7 +652,7 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     p, d1, d2 = in_level(x, V, x0, h)
     aS = coefs(m, np.array([x0]))[3][0]
     out = {"PV": p, "Delta": d1, "Gamma": d2, "Vega": in_level(x, vs, x0, h)[0], "Rho": in_level(x, vr, x0, h)[0],
-           "Theta": -float(aS * S0 * S0 * d2 + (r - m["q"]) * S0 * d1 - r * p) - (at(x[1:n], jumped(V[1:n], rebate, rebate), x0, h, 0) if jumpy else 0.0)}
+           "Theta": -float(aS * S0 * S0 * d2 + (r - m["q"] - comp) * S0 * d1 - r * p) - (at(x[1:n], jumped(V[1:n], rebate, rebate), x0, h, 0) if jumpy else 0.0)}
     if ex == "american" and phi * (S0 - K) >= p - 1e-10:
         out["Theta"] = 0.0
     if surface:

@@ -269,13 +269,13 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
     const {far, law, above, below} = jumpLaw(m, h, n), W = [zeros(N + 2 * far), zeros(N + 2 * far)], sums = correlator(law, N), grow = Float64Array.from({length: far + 1}, (_, i) => exp(i * h)), {lambda} = m;
     comp = above[0] * above[1] + below[0] * below[1] - 1; for (let i = -far; i <= far; i++) comp += law[i + far] * exp(i * h);    // of the weights themselves, so that the grid prices a forward exactly
     comp *= lambda;
-    jumped = (vs, end) => {    // lambda (E[V(x + J)] - V) less its compensator's drift, for one or two V at once, continued past the ends as below: nothing for a V linear in S
+    jumped = (vs, end) => {    // lambda (E[V(x + J)] - V), for one or two V at once, continued past the ends as below. The compensator sits in the drift.
       const ends = vs.map((v, e) => {
         const cu = (v[N - 1] - v[N - 2]) / (1 - 1 / g), cd = (v[1] - v[0]) / (g - 1), up = s => upB ? end : v[N - 1] + cu * (s - 1), dn = s => dnB ? end : v[0] + cd * (s - 1), to = W[e];
         to.set(v, far); for (let i = 1; i <= far; i++) { to[far - i] = dn(1 / grow[i]); to[far + N - 1 + i] = up(grow[i]); }
         return [up, dn];
       }), near = sums(W[0], vs[1] && W[1]);
-      return vs.map((v, e) => { const [up, dn] = ends[e]; return Float64Array.from({length: N}, (_, i) => lambda * (near[e][i] + above[0] * up(S[i + 1] * above[1] / S[N]) + below[0] * dn(S[i + 1] * below[1] / S[1]) - v[i]) - comp * ((i < N - 1 ? v[i + 1] : up(g)) - (i ? v[i - 1] : dn(1 / g))) / (g - 1 / g)); });
+      return vs.map((v, e) => { const [up, dn] = ends[e]; return Float64Array.from({length: N}, (_, i) => lambda * (near[e][i] + above[0] * up(S[i + 1] * above[1] / S[N]) + below[0] * dn(S[i + 1] * below[1] / S[1]) - v[i])); });
     };
   }
   const law = Array.from({length: N}, (_, i) => coefs(m, x[i + 1])), byStep = new Map();
@@ -284,7 +284,7 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
     const [rs, slope] = fitted(r, dt, th), [qs] = fitted(q, dt, th), ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
     for (let i = 0; i < N; i++) {
       const [mu, mus, mur, a, as] = law[i];
-      [[mu + (rs - r) - (qs - q), a, rs], [mus, as, 0], [mur * slope, 0, slope]].forEach(([mu, a, r], e) => { const [down, up] = levelDifferences(mu, a, h), o = ops[e]; o[0][i] = down; o[1][i] = -down - up - r; o[2][i] = up; });
+      [[mu - comp + (rs - r) - (qs - q), a, rs], [mus, as, 0], [mur * slope, 0, slope]].forEach(([mu, a, r], e) => { const [down, up] = levelDifferences(mu, a, h), o = ops[e]; o[0][i] = down; o[1][i] = -down - up - r; o[2][i] = up; });
     }
     for (const [l, d, u, b] of ops) {    // V is linear in S past the ends, or given at a barrier
       if (upB) b[N - 1] = u[N - 1] * rebate; else { d[N - 1] += u[N - 1] * (1 + g); l[N - 1] -= u[N - 1] * g; }
@@ -349,7 +349,7 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   const leap = jumpy ? jumped([V], rebate)[0] : null, inner = x.subarray(1, n);
   const read = s => {
     const y = log(s), [PV, Delta, Gamma] = inLevel(x, W, y, h), a = coefs(m, y)[3];
-    const o = {PV, Delta, Gamma, Vega: inLevel(x, vs, y, h)[0], Rho: inLevel(x, vr, y, h)[0], Theta: -(a * s * s * Gamma + (r - q) * s * Delta - r * PV) - (leap ? at(inner, leap, y, h, 0) : 0)};
+    const o = {PV, Delta, Gamma, Vega: inLevel(x, vs, y, h)[0], Rho: inLevel(x, vr, y, h)[0], Theta: -(a * s * s * Gamma + (r - q - comp) * s * Delta - r * PV) - (leap ? at(inner, leap, y, h, 0) : 0)};
     if (american && phi * (s - K) >= PV - 1e-10) o.Theta = 0;
     return o;
   };
