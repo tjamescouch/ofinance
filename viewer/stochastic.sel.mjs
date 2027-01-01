@@ -2239,6 +2239,27 @@ export function logx_cev(S, r, q, sigma, beta, Sref) {
   return [t16, t22, t23, t26, t31];
 }
 
+export function logx_cev_ss(S, r, q, sigma, beta, Sref) {
+  const t0 = S / Sref;
+  const t1 = Math.log(t0);
+  const t2 = t1 * beta;
+  const t3 = Math.exp(t2);
+  const t4 = S * S;
+  const t5 = 1.0 / t4;
+  const t6 = -t5;
+  const t7 = t3 * Sref;
+  const t8 = 0.5 * t7;
+  const t9 = t7 * t8;
+  const t10 = t9 + t9;
+  const t11 = t6 * t10;
+  const t12 = 1.0 / S;
+  const t13 = t12 * t7;
+  const t14 = 0.5 * t13;
+  const t15 = t13 * t14;
+  const t16 = t15 + t15;
+  return [t11, t16];
+}
+
 export function bridge_surv(a, b, B, side, tv) {
   const t0 = Math.log(B);
   const t1 = Math.log(a);

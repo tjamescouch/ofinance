@@ -2241,6 +2241,27 @@ def logx_cev(S, r, q, sigma, beta, Sref):
     return (t16, t22, t23, t26, t31,)
 
 
+def logx_cev_ss(S, r, q, sigma, beta, Sref):
+    t0 = S / Sref
+    t1 = np.log(t0)
+    t2 = t1 * beta
+    t3 = np.exp(t2)
+    t4 = S * S
+    t5 = 1.0 / t4
+    t6 = -t5
+    t7 = t3 * Sref
+    t8 = 0.5 * t7
+    t9 = t7 * t8
+    t10 = t9 + t9
+    t11 = t6 * t10
+    t12 = 1.0 / S
+    t13 = t12 * t7
+    t14 = 0.5 * t13
+    t15 = t13 * t14
+    t16 = t15 + t15
+    return (t11, t16,)
+
+
 def bridge_surv(a, b, B, side, tv):
     t0 = np.log(B)
     t1 = np.log(a)

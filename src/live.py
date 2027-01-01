@@ -82,6 +82,8 @@ bundle("ito", "S mu sig", ("ito_log", "S mu sig", [""]), ("ito_square", "S mu si
 bundle("logx_gbm", "S r q sigma", ("logx_gbm_mu", "S r q sigma", ["", "sigma", "r"]), ("logx_gbm_a", "S sigma", ["", "sigma"]))
 bundle("logx_cev", "S r q sigma beta Sref",
        ("logx_cev_mu", "S r q sigma beta Sref", ["", "sigma", "r"]), ("logx_cev_a", "S sigma beta Sref", ["", "sigma"]))
+bundle("logx_cev_ss", "S r q sigma beta Sref",
+       ("logx_cev_mu", "S r q sigma beta Sref", ["sigma sigma"]), ("logx_cev_a", "S sigma beta Sref", ["sigma sigma"]))
 one("bridge_surv", "a b B side tv", ["", "a", "b", "tv"])
 one("bridge_ext", "a b side tv u", ["", "a", "b", "tv"])
 one("lr_logp", "S0 S1 r q sigma dt B side", ["", "S0", "S0 S0", "sigma", "sigma sigma", "S0 sigma", "r", "dt"])

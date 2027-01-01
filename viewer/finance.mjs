@@ -239,12 +239,15 @@ function levelDifferences(mu, a, h, [above, under] = inS(h)) {
 // The rate at which one step of the theta scheme shrinks by exactly e^(-rate dt), and its slope in rate.
 const fitted = (rate, dt, th) => { const e = exp(-rate * dt), w = th * e + 1 - th; return [(1 - e) / (w * dt), e / (w * w)]; };
 
-// Crank-Nicolson in log S. A value linear in S is solved exactly, so puts and calls keep their parity.
+const STIFF = 1e4;    // next to zero V is linear in S whatever the variance, and the true one would drown it in rounding: above this over T it is cut
+// Crank-Nicolson in log S. A value linear in S is solved exactly, so puts and calls keep their parity. Under CEV, which has no
+// formula for them, Vanna and Volga are derivatives of the scheme too. Volga is for European exercise only: an exercise boundary
+// moves with sigma.
 export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   if (leg.barrier?.endsWith('in')) {
     const plain = {...leg}; delete plain.B; delete plain.barrier; delete plain.rebate;
     const out = pde1d(m, {...leg, barrier: leg.barrier.replace('in', 'out'), rebate: 0, less: leg.rebate ?? 0}, nx, nt, surface), van = pde1d(m, plain, nx, nt, surface);
-    return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega', 'Rho', 'Theta']);
+    return less(van, out, ['PV', 'Delta', 'Gamma', 'Vega', 'Rho', 'Theta', ...(m.kind === 'cev' ? ['Vanna', 'Volga'] : [])]);
   }
   const {r, q, S0} = m, {T, K} = leg, x0 = log(S0), phi = phiOf(leg); let n = nx;
   let wide = 6.5 * m.sigma * sqrt(T) + abs(m.r - m.q) * T;
@@ -257,8 +260,8 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   }
   n = nUse;
   let lo = min(x0, log(K)) - wide, hi = max(x0, log(K)) + wide;
-  const zero = reachesZero(m);    // zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one
-  if (zero) { lo = max(lo, min(x0 + nearZero(m, T), log(K / 1e3))); hi = min(hi, x0 + upper(m, max(x0, log(K)) - x0, wide)); }
+  const zero = reachesZero(m);    // zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one. Any nearer to zero than this, and the price is up to 1e-2 out
+  if (zero) { lo = max(lo, min(x0 + nearZero(m, T), log(K / 1e3))) - log(100); hi = min(hi, x0 + upper(m, max(x0, log(K)) - x0, wide)); }
   const upB = leg.barrier?.[0] === 'u', dnB = leg.barrier?.[0] === 'd', rebate = leg.rebate ?? 0;
   if (upB) hi = log(leg.B); if (dnB) lo = log(leg.B);
   const h = (hi - lo) / n, g = exp(h);
@@ -278,13 +281,14 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
       return vs.map((v, e) => { const [up, dn] = ends[e]; return Float64Array.from({length: N}, (_, i) => lambda * (near[e][i] + above[0] * up(S[i + 1] * above[1] / S[N]) + below[0] * dn(S[i + 1] * below[1] / S[1]) - v[i])); });
     };
   }
-  const law = Array.from({length: N}, (_, i) => coefs(m, x[i + 1])), byStep = new Map();
-  const operators = (dt, th) => {    // the operator with its rates fitted to this step, and its derivatives in sigma and r
+  const law = Array.from({length: N}, (_, i) => { const o = coefs(m, x[i + 1]), most = STIFF / T; return o[3] > most ? [o[0] + o[3] - most, 0, o[2], most, 0] : o; }), byStep = new Map(), cev = m.kind === 'cev';
+  const bend = cev && leg.ex === 'european' ? law.map((o, i) => o[3] === STIFF / T ? [0, 0] : k.logx_cev_ss(S[i + 1], r, q, m.sigma, m.beta, S0)) : null, tangents = bend ? 3 : 2;
+  const operators = (dt, th) => {    // the operator with its rates fitted to this step, and its derivatives in sigma and r, and twice in sigma
     const key = dt + ' ' + th; if (byStep.has(key)) return byStep.get(key);
-    const [rs, slope] = fitted(r, dt, th), [qs] = fitted(q, dt, th), ops = [0, 1, 2].map(() => [zeros(N), zeros(N), zeros(N), zeros(N)]);
+    const [rs, slope] = fitted(r, dt, th), [qs] = fitted(q, dt, th), ops = Array.from({length: tangents + 1}, () => [zeros(N), zeros(N), zeros(N), zeros(N)]);
     for (let i = 0; i < N; i++) {
       const [mu, mus, mur, a, as] = law[i];
-      [[mu - comp + (rs - r) - (qs - q), a, rs], [mus, as, 0], [mur * slope, 0, slope]].forEach(([mu, a, r], e) => { const [down, up] = levelDifferences(mu, a, h), o = ops[e]; o[0][i] = down; o[1][i] = -down - up - r; o[2][i] = up; });
+      [[mu - comp + (rs - r) - (qs - q), a, rs], [mus, as, 0], [mur * slope, 0, slope], ...(bend ? [[...bend[i], 0]] : [])].forEach(([mu, a, r], e) => { const [down, up] = levelDifferences(mu, a, h), o = ops[e]; o[0][i] = down; o[1][i] = -down - up - r; o[2][i] = up; });
     }
     for (const [l, d, u, b] of ops) {    // V is linear in S past the ends, or given at a barrier
       if (upB) b[N - 1] = u[N - 1] * rebate; else { d[N - 1] += u[N - 1] * (1 + g); l[N - 1] -= u[N - 1] * g; }
@@ -296,7 +300,7 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
   const addTimes = (out, o, v, w, withB = true) => {
     for (let i = 0; i < N; i++) out[i] += w * (o[1][i] * v[i] + (withB ? o[3][i] : 0) + (i ? o[0][i] * v[i - 1] : 0) + (i < N - 1 ? o[2][i] * v[i + 1] : 0));
   };
-  let V = Float64Array.from({length: N}, (_, i) => meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0)), tang = [zeros(N), zeros(N)];
+  let V = Float64Array.from({length: N}, (_, i) => meanPayoff(leg, x[i + 1], h) - (leg.less ?? 0)), tang = Array.from({length: tangents}, () => zeros(N));
   const intr = Float64Array.from({length: N}, (_, i) => phi * (S[i + 1] - K)), american = leg.ex === 'american';
   const stops = leg.ex !== 'bermudan' ? [T] : Array.from({length: leg.dates}, (_, i) => T * (i + 1) / leg.dates), steps = [];
   let last = 0;
@@ -331,25 +335,27 @@ export function pde1d(m, leg, nx = 800, nt = 400, surface = false) {
       }
       for (let i = 0; i < N; i++) V[i] = max(V[i], intr[i]);
     }
-    tang = dA.map((D, j) => {
-      const t = tang[j].slice(); if (push) for (let i = 0; i < N; i++) t[i] += dt * push[j + 1][i];
+    const was = tang; tang = [];
+    for (const [j, D] of dA.entries()) {    // dV/dsigma, dV/dr, d2V/dsigma2
+      const t = was[j].slice(); if (push) for (let i = 0; i < N; i++) t[i] += dt * push[j + 1][i];
       addTimes(t, D, V, w);
-      if (th < 1) { addTimes(t, A, tang[j], dt * (1 - th), false); addTimes(t, D, old, dt * (1 - th)); }
-      if (!american) return tri(l, d, u, t);
-      for (let i = 0; i < N; i++) if (act[i]) t[i] = 0;
-      return tri(L, Di, U, t);
-    });
+      if (th < 1) { addTimes(t, A, was[j], dt * (1 - th), false); addTimes(t, D, old, dt * (1 - th)); }
+      if (j === 2) { addTimes(t, dA[0], tang[0], 2 * w, false); if (th < 1) addTimes(t, dA[0], was[0], 2 * dt * (1 - th), false); }
+      if (american) for (let i = 0; i < N; i++) if (act[i]) t[i] = 0;
+      tang.push(american ? tri(L, Di, U, t) : tri(l, d, u, t));
+    }
     tau += dt;
     if (exercise) for (let i = 0; i < N; i++) if (intr[i] > V[i]) { V[i] = intr[i]; tang[0][i] = tang[1][i] = 0; }
     if (american) { const i = phi < 0 ? act.lastIndexOf(1) : act.indexOf(1); if (i >= 0) boundary.push([T - tau, S[i + 1]]); }
     if (surface) keep.push([tau, V]);
   }
   const full = (v, end) => { const o = zeros(n + 1); o.set(v, 1); o[0] = dnB ? end : v[0] * (1 + 1 / g) - v[1] / g; o[n] = upB ? end : v[N - 1] * (1 + g) - v[N - 2] * g; return o; };
-  const W = full(V, rebate), [vs, vr] = tang.map(t => full(t, 0));
+  const W = full(V, rebate), [vs, vr, vss] = tang.map(t => full(t, 0));
   const leap = jumpy ? jumped([V], rebate)[0] : null, inner = x.subarray(1, n);
   const read = s => {
     const y = log(s), [PV, Delta, Gamma] = inLevel(x, W, y, h), a = coefs(m, y)[3];
     const o = {PV, Delta, Gamma, Vega: inLevel(x, vs, y, h)[0], Rho: inLevel(x, vr, y, h)[0], Theta: -(a * s * s * Gamma + (r - q - comp) * s * Delta - r * PV) - (leap ? at(inner, leap, y, h, 0) : 0)};
+    if (cev) o.Vanna = inLevel(x, vs, y, h)[1]; if (vss) o.Volga = inLevel(x, vss, y, h)[0];
     if (american && phi * (s - K) >= PV - 1e-10) o.Theta = 0;
     return o;
   };
@@ -536,8 +542,10 @@ export function pde2d(m, leg, nx = 440, nv = 80, nt = 100, unit = 1, rhoToo = tr
   split(V, reb, op, f); for (let i = 0; i < N; i++) across[i] = f0[i * M + j0] + f2[i * M + j0];
   const around = [-1, 0, 1].map(e => column(P, e)), inner = x.subarray(1, nx), slope = slopes ? column(pad(dV, 0), 0) : null, inV = around[1].map((a, i) => dl[j0] * around[0][i] + dd[j0] * a + du[j0] * around[2][i]);
   const beside = american && rhoToo ? [1e-3, -1e-3].map(e => pde2d({...m, r: r + e}, leg, nx, nv, nt, unit, false, miss).read) : null;
-  const read = s => {
-    const y = log(s), node = index(y), [PV, Delta, Gamma] = inLevel(x, around[1], y, h, node), o = {PV, Delta, Gamma, Vega: 2 * sqrt(v0) * inLevel(x, inV, y, h, node)[0]};
+  const below = v[j0] - v[j0 - 1], above = v[j0 + 1] - v[j0], inVV = around[1].map((a, i) => 2 / (below + above) * ((around[2][i] - a) / above - (a - around[0][i]) / below));
+  const read = (s, second = false) => {    // `second`: Vanna and Volga too, in the volatility sqrt(v0) as Vega is
+    const y = log(s), node = index(y), [PV, Delta, Gamma] = inLevel(x, around[1], y, h, node), [slopeV, slopeSV] = inLevel(x, inV, y, h, node), o = {PV, Delta, Gamma, Vega: 2 * sqrt(v0) * slopeV};
+    if (second) { o.Vanna = 2 * sqrt(v0) * slopeSV; o.Volga = 4 * v0 * inLevel(x, inVV, y, h, node)[0] + 2 * slopeV; }
     if (formula) o.Rho = T * (s * Delta - PV); else if (slope) o.Rho = inLevel(x, slope, y, h, node)[0]; else if (beside) o.Rho = (beside[0](s).PV - beside[1](s).PV) / 2e-3;
     o.Theta = american && phi * (s - K) >= PV - 1e-10 ? 0 : -(inLevel(inner, across, y, h, node - 1)[0] + v0 / 2 * s * s * Gamma + (r - q) * s * Delta - r * PV);
     return o;
@@ -1307,7 +1315,7 @@ export function price(deck, mc = monteCarlo(deck)) {
   for (const g of deck.legs) {
     const res = {closed: closed(m, g, deck.assets, deck.corr), pde: pde(m, g, deck.pde), mc: mc?.legs[g.name] ?? null};
     if (res.pde) { delete res.pde.read; delete res.pde.plain; }
-    res.best = res.closed ?? res.pde ?? res.mc; out.legs[g.name] = res;
+    res.best = res.closed || res.pde ? {...res.pde, ...res.closed} : res.mc; out.legs[g.name] = res;
     const why = res.pde && doubt(m, g, res.pde.PV); if (why) out.notices.push(why);
   }
   if (mc) { const {legs: _, ...rest} = mc; out.mc = rest; }
@@ -1322,8 +1330,8 @@ export function profile(deck, g, spots, solve = () => pde(deck.model, g, {nx: 60
   const out = spots.map(S0 => {
     const at0 = {...m, S0, ...(m.kind === 'cev' ? {sigma: m.sigma * (S0 / m.S0) ** (m.beta - 1)} : {})}, dead = 'B' in g && (g.barrier[0] === 'u' ? S0 >= g.B : S0 <= g.B);
     if (dead && g.barrier.endsWith('out')) return {PV: g.rebate ?? 0, Delta: 0, Gamma: 0, Vega: 0, Theta: 0, Rho: 0, Vanna: 0, Volga: 0};
-    const c = closed(at0, dead ? (({B, barrier, rebate, ...rest}) => rest)(g) : g); if (c) return c;
-    if (grid_) { solved ??= solve(); return dead ? solved.plain(S0) : solved.read(S0); }
+    const c = closed(at0, dead ? (({B, barrier, rebate, ...rest}) => rest)(g) : g); if (c && (!grid_ || 'Delta' in c)) return c;    // some formulas give a price alone
+    if (grid_) { solved ??= solve(); return {...(dead ? solved.plain(S0) : solved.read(S0, !!c)), ...c}; }    // a Heston digital, whose formula gives its price alone, has its second derivatives drawn too
     return monteCarlo({...deck, model: at0, legs: [g], mc: {...deck.mc, steps: min(deck.mc.steps, 32)}}, paths).legs[g.name];
   });
   if (solved && !('Rho' in solved)) for (const o of out) delete o.Rho;    // a drag leaves Rho out: a 0 past the barrier alone would mislead
@@ -1565,8 +1573,9 @@ export function frame(deck, memo = new Map(), round = undefined) {
   const keep = (key, make) => { const v = now.get(key) ?? memo.get(key) ?? make(); now.set(key, v); return v; };
   const solve = ({name, qty, ...law}) => keep(JSON.stringify(['solution', m, law]), () => m.kind === 'heston' ? pde2d(m, law, ...DRAG.heston, 1, false) : pde(m, law, DRAG, true));
   for (const g of deck.legs) {
-    const exact = closed(m, g, assets, corr), best = exact ?? (RATES.has(m.kind) ? solve(g) : VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston') ? solve(g).read(m.S0) : null);
-    if (best) legs[g.name] = exact ? best : {...best, rough: true};    // from a coarse grid: the page says so
+    const c = closed(m, g, assets, corr), grid_ = VANILLA.has(g.kind) && (LINE.has(m.kind) || m.kind === 'heston');
+    const coarse = grid_ && !(c && 'Delta' in c), best = coarse ? {...solve(g).read(m.S0), ...c} : c ?? (RATES.has(m.kind) ? solve(g) : null);
+    if (best) legs[g.name] = coarse || !c ? {...best, rough: true, exact: !!c} : best;    // from a coarse grid, though the price may be a formula's: the page says so
   }
   const drawn = book(deck, DRAG.points, round, {...DRAG, solve, keep});
   memo.clear(); for (const [key, v] of now) memo.set(key, v);

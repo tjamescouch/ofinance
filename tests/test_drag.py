@@ -37,6 +37,23 @@ def test_the_rho_diagram_of_a_heston_knock_out_is_there_on_both_sides():
     assert not np.isfinite(np.array(got["frame"][0]["book"]["legs"]["A"]["Rho"], float)).any()    # a drag leaves it out, on both sides
 
 
+def test_the_second_derivatives_of_a_heston_digital_are_drawn():
+    model = ".model heston S0={} r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\n"
+    calls = "UP 1 call K=100.05 T=1\nDN 1 call K=99.95 T=1\n.mc paths=512 steps=4"    # a digital is the slope of calls in the strike, and theirs are formulas
+    got = js.run({"book": {"do": "book", "deck": model.format(100) + "D 1 digital-call K=100 T=1"},
+                  **{str(s): {"do": "price", "deck": model.format(s) + calls} for s in (80, 85, 90, 100, 115)}})
+    for name in ("Vanna", "Volga"):
+        want = [(got[str(s)]["legs"]["DN"]["closed"][name] - got[str(s)]["legs"]["UP"]["closed"][name]) / 0.1 for s in (80, 85, 90, 100, 115)]
+        drawn = np.interp((80, 85, 90, 100, 115), got["book"]["x"], np.array(got["book"]["legs"]["D"][name], float))
+        assert drawn == pytest.approx(want, abs=0.03 * max(map(abs, want))), name    # a drawn curve: within 3% of its peak in this market, but up to 12% in others
+
+
+def test_a_formula_price_beside_coarse_greeks_is_not_marked_rough():
+    text = ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nD 1 digital-call K=100 T=1\nA 1 put K=100 T=1 ex=american\nC 1 call K=100 T=1"
+    legs = js.run({"x": {"do": "frames", "decks": [text]}})["x"][0]["legs"]
+    assert [(legs[n].get("rough", False), legs[n].get("exact", False)) for n in "DAC"] == [(True, True), (True, False), (False, False)]
+
+
 def test_reused_work_changes_nothing():
     text = GBM + "A 1 put K={} T=1 ex=american\nB -2 put K=100 T=1 ex=bermudan dates=4\nC 1 asian-call K=100 T=1 obs=4\nD 1 put K=100 T=1 ex=american\n"
     drag = [text.format(k) for k in (100, 101, 103, 100)]

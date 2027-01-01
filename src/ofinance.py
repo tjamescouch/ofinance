@@ -496,11 +496,15 @@ def fitted(rate: float, dt: float, th: float) -> tuple[float, float]:
     return (1 - e) / (w * dt), e / (w * w)
 
 
+STIFF = 1e4    # see pde1d
+
+
 def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = False) -> dict:
     """Crank-Nicolson for the Feynman-Kac equation in log S, after Rannacher's four damping half-steps. A value linear in S is
     solved exactly, so puts and calls keep their parity.
 
-    Vega and Rho are the derivative of the scheme itself, carried along with the price. An American option solves each
+    Vega and Rho are the derivative of the scheme itself, carried along with the price, and so are Vanna and Volga under CEV,
+    which has no formula for them. Volga is for European exercise only: an exercise boundary moves with sigma. An American option solves each
     step's complementarity problem exactly, by policy iteration."""
     leg = dict(leg)
     r, S0, T, K = m["r"], m["S0"], leg["T"], leg["K"]
@@ -524,7 +528,8 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     x0 = math.log(S0)
     lo, hi = min(x0, math.log(K)) - wide, max(x0, math.log(K)) + wide
     if reaches_zero(m):    # zero is absorbing: the price is linear in S well before it, and the upper tail is thinner than a lognormal one
-        lo, hi = max(lo, min(x0 + near_zero(m, T), math.log(K / 1e3))), min(hi, x0 + upper(m, max(x0, math.log(K)) - x0, wide))
+        far = math.log(100)    # further still, or the price is up to 1e-2 out
+        lo, hi = max(lo, min(x0 + near_zero(m, T), math.log(K / 1e3))) - far, min(hi, x0 + upper(m, max(x0, math.log(K)) - x0, wide))
     n = int(nx)
     up_b = down_b = False
     if "B" in leg:
@@ -537,6 +542,11 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
     x = lo + h * np.arange(n + 1)
     S = np.exp(x)
     mu, mus, mur, a, as_ = coefs(m, x)
+    stiff = a > STIFF / T    # next to zero V is linear in S whatever the variance, and the true one would drown it in rounding
+    mu, a, mus, as_ = np.where(stiff, mu + a - STIFF / T, mu), np.where(stiff, STIFF / T, a), np.where(stiff, 0, mus), np.where(stiff, 0, as_)
+    bend = k.logx_cev_ss(S, r, m["q"], m["sigma"], m["beta"], m["S0"]) if m["kind"] == "cev" and leg["ex"] == "european" else None
+    if bend is not None:
+        bend = [np.where(stiff, 0, v) for v in bend]
     g, comp = math.exp(h), 0.0
     if jumpy:
         law, above, below = jump_law(m, h, n)
@@ -586,13 +596,13 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         """The operator with its rates fitted to this step, and its derivatives in sigma and r."""
         if (dt, th) not in by_step:
             (rs, slope), (qs, _) = fitted(r, dt, th), fitted(m["q"], dt, th)
-            ops = (mu + (rs - r) - (qs - m["q"]), a, rs), (mus, as_, 0.0), (mur * slope, 0.0 * a, slope * np.ones(n + 1))
+            ops = (mu + (rs - r) - (qs - m["q"]), a, rs), (mus, as_, 0.0), (mur * slope, 0.0 * a, slope * np.ones(n + 1)), *([] if bend is None else [(*bend, 0.0)])
             by_step[dt, th] = [close(differences(*o), rebate, rebate) for o in ops]
         return by_step[dt, th]
     phi = phi_of(leg)
     intr = phi * (S - K) if leg["kind"] in ("call", "put") else None
     pay = mean_payoff(leg, x, h) - leg.get("less", 0.0)
-    V, tang = pay[1:n].copy(), [np.zeros(n - 1), np.zeros(n - 1)]
+    V, tang = pay[1:n].copy(), [np.zeros(n - 1) for _ in range(2 if bend is None else 3)]
     # times: the damping half-steps after maturity and after every exercise date, Crank-Nicolson elsewhere
     ex = leg["ex"]
     stops = [T] if ex != "bermudan" else [T * (i + 1) / int(leg["dates"]) for i in range(int(leg["dates"]))]
@@ -605,7 +615,7 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
         last = s
     keep, bound, tau = [(0.0, V.copy())], [], 0.0
     obstacle = intr[1:n] if ex == "american" else None
-    before, since, push = None, 0.0, [0.0, 0.0, 0.0]
+    before, since, push = None, 0.0, [0.0] * 4
     for dt, th, exercise in steps:
         old, old_t = V, tang
         A, *dA = operators(dt, th)
@@ -632,8 +642,12 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
                 act = new
             V = np.maximum(V, obstacle)
         tang = []
-        for D, t, more in zip(dA, old_t, push[1:]):
+        for e, t in enumerate(old_t):    # dV/dsigma, dV/dr, d2V/dsigma2
+            D, more = dA[e], push[e + 1]
             tr = t + more + dt * th * times(D, V) + (dt * (1 - th) * (times((A[0], A[1], A[2], 0), t) + times(D, old)) if th < 1 else 0)
+            if e == 2:
+                flat = (*dA[0][:3], 0.0)
+                tr += 2 * dt * (th * times(flat, tang[0]) + (1 - th) * times(flat, old_t[0]))
             tang.append(tri_solve(l, d, u, tr) if act is None else
                         tri_solve(np.where(act, 0, l), np.where(act, 1, d), np.where(act, 0, u), np.where(act, 0, tr)))
         tau += dt
@@ -648,11 +662,15 @@ def pde1d(m: dict, leg: dict, nx: int = 800, nt: int = 400, surface: bool = Fals
             keep.append((tau, V.copy()))
     full = lambda v, up, dn: np.r_[dn if down_b else v[0] * (1 + 1 / g) - v[1] / g, v, up if up_b else v[-1] * (1 + g) - v[-2] * g]
     V = full(V, rebate, rebate)
-    vs, vr = (full(t, 0.0, 0.0) for t in tang)
+    vs, vr, *vss = (full(t, 0.0, 0.0) for t in tang)
     p, d1, d2 = in_level(x, V, x0, h)
     aS = coefs(m, np.array([x0]))[3][0]
     out = {"PV": p, "Delta": d1, "Gamma": d2, "Vega": in_level(x, vs, x0, h)[0], "Rho": in_level(x, vr, x0, h)[0],
            "Theta": -float(aS * S0 * S0 * d2 + (r - m["q"] - comp) * S0 * d1 - r * p) - (at(x[1:n], jumped(V[1:n], rebate, rebate), x0, h, 0) if jumpy else 0.0)}
+    if m["kind"] == "cev":
+        out["Vanna"] = in_level(x, vs, x0, h)[1]
+    if vss:
+        out["Volga"] = in_level(x, vss[0], x0, h)[0]
     if ex == "american" and phi * (S0 - K) >= p - 1e-10:
         out["Theta"] = 0.0
     if surface:
@@ -1987,7 +2005,7 @@ def price(deck: dict) -> dict:
     mc = monte_carlo(deck)
     for g in deck["legs"]:
         res = {"closed": closed(m, g, deck["assets"], deck["corr"]), "pde": pde(m, g, deck["pde"]), "mc": mc["legs"][g["name"]]}
-        res["best"] = res["closed"] or res["pde"] or res["mc"]
+        res["best"] = {**(res["pde"] or {}), **(res["closed"] or {})} or res["mc"]    # some formulas give a price alone
         out["legs"][g["name"]] = res
         if res["pde"] and (why := doubt(m, g, res["pde"]["PV"])):
             out["notices"].append(why)
