@@ -629,11 +629,15 @@ def test_cev_vanna_and_volga_by_pde_match_the_exact_law(beta, sigma, T):
     m, got = deck["model"], {g["name"]: f.price(deck)["legs"][g["name"]] for g in deck["legs"]}
     for g in deck["legs"][:2]:
         V = lambda x, y: cev_law({**m, "S0": x, "sigma": y * (x / 100) ** (beta - 1)}, T)[1](g["kind"], g["K"])
-        a, b, r = 0.5, 0.01 * sigma, got[g["name"]]
-        want = {"Vanna": (V(100 + a, sigma + b) - V(100 + a, sigma - b) - V(100 - a, sigma + b) + V(100 - a, sigma - b)) / (4 * a * b),
-                "Volga": (V(100, sigma + b) - 2 * V(100, sigma) + V(100, sigma - b)) / b**2}
-        for name, size in (("Vanna", abs(r["pde"]["Delta"])), ("Volga", abs(r["pde"]["Vega"]))):
-            assert r["best"][name] == pytest.approx(want[name], abs=1e-3 * (size + abs(want[name]))), (g["name"], name)
+        r = got[g["name"]]
+
+        def fd(a, b):
+            return ((V(100 + a, sigma + b) - V(100 + a, sigma - b) - V(100 - a, sigma + b) + V(100 - a, sigma - b)) / (4 * a * b),
+                    (V(100, sigma + b) - 2 * V(100, sigma) + V(100, sigma - b)) / b**2)
+        coarse, fine = fd(0.05, 0.001 * sigma), fd(0.025, 0.0005 * sigma)
+        want = {"Vanna": (4 * fine[0] - coarse[0]) / 3, "Volga": (4 * fine[1] - coarse[1]) / 3}
+        assert abs(r["best"]["Vanna"] - want["Vanna"]) < 1e-5, (g["name"], r["best"]["Vanna"], want["Vanna"])
+        assert abs(r["best"]["Volga"] - want["Volga"]) < 2e-3, (g["name"], r["best"]["Volga"], want["Volga"])
     for name in ("Vanna", "Volga"):
         assert got["I"]["pde"][name] + got["O"]["pde"][name] == pytest.approx(got["V"]["pde"][name], rel=1e-9)
         for leg in got:
@@ -650,6 +654,23 @@ def test_vanna_and_volga_of_cev_barriers_and_early_exercise_are_what_revaluing_g
             assert mid["Volga"] == pytest.approx((up["Vega"] - dn["Vega"]) / (2 * e), rel=5e-3), g["name"]
         else:
             assert "Volga" not in mid
+
+
+def test_cev_vanna_and_volga_against_quantlib():
+    """QuantLib's CEV engine gives NPV only, and only for r = q. Vanna and Volga are finite differences of that price."""
+    ql = pytest.importorskip("QuantLib")
+    for beta, sigma, T in [(0.1, 0.4, 1), (0.3, 0.6, 1), (0.5, 0.8, 2), (0.5, 0.2, 1)]:
+        days, m = int(round(T * 365)), {"kind": "cev", "S0": 100.0, "r": 0.03, "q": 0.03, "sigma": sigma, "beta": beta}
+        T = days / 365
+        for side, K in (("call", 100.0), ("put", 70.0)):
+            def price(S, sig):    # sig is quoted at 100, so the CEV coefficient stays put when S moves
+                engine = ql.AnalyticCEVEngine(S, sig * 100 ** (1 - beta), beta, oracle.curve(0.03))
+                return oracle.priced(ql.VanillaOption(ql.PlainVanillaPayoff(oracle.SIDE[side], K), oracle.european(days)), engine)["PV"]
+            a, b = 0.05, 0.001 * sigma
+            vanna = (price(100 + a, sigma + b) - price(100 + a, sigma - b) - price(100 - a, sigma + b) + price(100 - a, sigma - b)) / (4 * a * b)
+            volga = (price(100, sigma + b) - 2 * price(100, sigma) + price(100, sigma - b)) / b**2
+            got = f.pde(m, {"kind": side, "K": K, "T": T, "ex": "european", "name": "A"})
+            assert abs(got["Vanna"] - vanna) < 1e-5 and abs(got["Volga"] - volga) < 1e-3, (beta, side, got["Vanna"], vanna, got["Volga"], volga)
 
 
 def test_quantlib_agrees_about_cev_at_zero():
