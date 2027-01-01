@@ -1,0 +1,27 @@
+command: pytest tests/test_engines.py::test_cev_is_right_when_paths_reach_zero and test_a_finer_grid_does_not_spoil_cev_prices_at_zero
+tolerance: PDE abs 5e-4 against the exact law
+beta=0.05 sig=0.4 T=2 call K=100 pde=23.9321345373 law=23.9321350860 err=5.487e-07
+beta=0.05 sig=0.4 T=2 put K=60 pde=6.2005522359 law=6.2005597878 err=7.552e-06
+beta=0.05 sig=0.4 T=2 call K=140 pde=9.3301218365 law=9.3301284981 err=6.662e-06
+beta=0.05 sig=0.4 T=2 digital-put K=60 pde=0.1977681536 law=0.1977575575 err=1.060e-05
+beta=0.1 sig=0.8 T=2 call K=100 pde=43.3847524816 law=43.3848149394 err=6.246e-05
+beta=0.1 sig=0.8 T=2 put K=60 pde=20.5013127457 law=20.5013925942 err=7.985e-05
+beta=0.1 sig=0.8 T=2 call K=140 pde=28.4620192018 law=28.4620527126 err=3.351e-05
+beta=0.1 sig=0.8 T=2 digital-put K=60 pde=0.3873578567 law=0.3873595162 err=1.659e-06
+beta=0.3 sig=0.25 T=1 call K=100 pde=11.1359767007 law=11.1359758137 err=8.870e-07
+beta=0.3 sig=0.25 T=1 put K=60 pde=0.3022278270 law=0.3022280068 err=1.798e-07
+beta=0.3 sig=0.25 T=1 call K=140 pde=0.9670412003 law=0.9670360426 err=5.158e-06
+beta=0.3 sig=0.25 T=1 digital-put K=60 pde=0.0360980282 law=0.0360992691 err=1.241e-06
+beta=0.3 sig=0.8 T=2 call K=100 pde=43.3404943588 law=43.3405235096 err=2.915e-05
+beta=0.3 sig=0.8 T=2 put K=60 pde=19.5813252945 law=19.5813670375 err=4.174e-05
+beta=0.3 sig=0.8 T=2 call K=140 pde=29.5504367041 law=29.5504492224 err=1.252e-05
+beta=0.3 sig=0.8 T=2 digital-put K=60 pde=0.3994131475 law=0.3994047805 err=8.367e-06
+beta=0.5 sig=0.8 T=5 call K=100 pde=59.1694783064 law=59.1695964971 err=1.182e-04
+beta=0.5 sig=0.8 T=5 put K=60 pde=26.4231992167 law=26.4233079486 err=1.087e-04
+beta=0.5 sig=0.8 T=5 call K=140 pde=49.8409685791 law=49.8410524072 err=8.383e-05
+beta=0.5 sig=0.8 T=5 digital-put K=60 pde=0.4802535672 law=0.4802549019 err=1.335e-06
+beta=0.7 sig=0.8 T=5 call K=100 pde=59.4330706519 law=59.4330812256 err=1.057e-05
+beta=0.7 sig=0.8 T=5 put K=60 pde=25.5604784502 law=25.5604994146 err=2.096e-05
+beta=0.7 sig=0.8 T=5 call K=140 pde=51.4510853675 law=51.4510914505 err=6.083e-06
+beta=0.7 sig=0.8 T=5 digital-put K=60 pde=0.5014210066 law=0.5014212059 err=1.993e-07
+default grid put 20.501312745678174

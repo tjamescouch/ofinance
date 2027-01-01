@@ -6,7 +6,7 @@
 const out = {adapter: null, results: {}}, r = out.results, errors = r.errors = [], page = document.getElementById('page');
 const sleep = ms => new Promise(f => setTimeout(f, ms));
 const load = async hash => {
-  page.src = 'about:blank'; await sleep(50);
+  await new Promise(f => { page.onload = f; page.src = 'about:blank'; });    // or its load event could pass for the workbench's
   const ready = new Promise(f => { page.onload = f; }); page.src = '/viewer/index.html' + hash; await ready;
   const w = page.contentWindow; const log = w.console.error; w.console.error = (...a) => { errors.push(a.join(' ')); log(...a); }; w.addEventListener('error', e => errors.push(e.message)); w.addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
 };
@@ -47,6 +47,10 @@ try {
   await preset('american_put'); $('#tab-paths').click(); await sleep(150); await idle(); r.american = $('#table').textContent;
   await preset('calibrate_svi'); r.svi = [$('#notices').textContent, $('#table').textContent, $('#tab-calibration').getAttribute('aria-selected')];
   await preset('heston'); r.feller = $('#notices').textContent;
+  $('#deck').value = '.model gbm S0=100 sigma=0.2\n.mc paths=4096 steps=16\nAVG 1 asian-call avg=arith K=100 T=1\nEUR 1 call K=100 T=1'; $('#run').click(); await sleep(100); await idle(); $('[data-leg="AVG"]').dispatchEvent(new W.PointerEvent('pointerover', {bubbles: true})); await sleep(50);
+  r.simulated = [...all('#table tbody tr')].map(e => [...e.children].map(c => c.textContent)); r.simulatedCard = $('#card').textContent;
+  $('#deck').value = '.model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\n.mc paths=4096 steps=16\nDIG 1 digital-call K=100 T=1'; $('#run').click(); await sleep(100); await idle();
+  r.filled = [...$('#table tbody tr').children].map(c => c.textContent);
   $('#deck').value = '.model heston S0=100 r=0.03 q=0.01 v0=0.02 kappa=1 theta=0.03 xi=0.9 rho=-0.7\n.mc paths=1024 steps=8\nA 1 call K=100 T=3 barrier=up-out B=130'; $('#run').click();
   await until('word of a long solve', () => /ten seconds/.test($('#status').textContent)); r.waiting = [W.getComputedStyle(W.document.body).opacity, W.getComputedStyle($('#status')).fontWeight];
   r.narrow = []; for (const [w, text] of [[375], [320], [320, 'a longer status '.repeat(6)]]) { page.style.width = w + 'px'; if (text) $('#status').textContent = text; await sleep(60); const s = $('#status').getBoundingClientRect(), f = $('footer').getBoundingClientRect(); r.narrow.push([s.left >= 0 && s.right <= w && s.top >= f.top && s.bottom <= f.bottom && f.bottom <= 800, $('footer').scrollWidth <= w]); } page.style.width = '1280px';

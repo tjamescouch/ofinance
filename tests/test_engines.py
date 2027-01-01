@@ -578,7 +578,7 @@ def test_cev_is_right_when_paths_reach_zero(beta, sigma, T):
     assert theirs["fp"]["zero"] == pytest.approx(fp["zero"], abs=1e-9)
     for g in deck["legs"]:
         want, r, size = price(g["kind"], g["K"]), out["legs"][g["name"]], 1 if g["kind"].startswith("digital") else 100
-        assert abs(r["pde"]["PV"] - want) < 5e-4 * size, g["name"]
+        assert abs(r["pde"]["PV"] - want) < 5e-4, g["name"]
         assert abs(r["mc"]["PV"] - want) < 3 * r["mc"]["se"] + 1.5e-3 * size, g["name"]
         for name, v in r["mc"].items():
             assert theirs["x"]["legs"][g["name"]]["mc"][name] == pytest.approx(v, rel=1e-7, abs=1e-9), (g["name"], name)
@@ -598,6 +598,79 @@ def test_cev_greeks_when_paths_reach_zero(beta, sigma, T):
             r = got[g["name"]]
             assert r[name + "_se"] < {"Delta": 0.01, "Gamma": 0.12, "Vega": 0.01}[name] * abs(v), (g["name"], name, r[name + "_se"], v)
             assert abs(r[name] - v) < 4 * r[name + "_se"] + 0.01 * abs(v) + {"Delta": 2e-3, "Gamma": 2e-5, "Vega": 0.1}[name], (g["name"], name, r[name], v)
+
+
+def test_a_formula_for_the_price_alone_leaves_the_greeks_to_the_pde():
+    text = ".model heston S0=100 r=0.03 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nD 2 digital-call K=100 T=1\n.mc paths=512 steps=4"
+    for out in (book(text), js.run({"x": {"do": "price", "deck": text}})["x"]):
+        leg = out["legs"]["D"]
+        assert leg["best"]["PV"] == leg["closed"]["PV"]
+        for n in ("Delta", "Gamma", "Vega", "Theta", "Rho"):
+            assert leg["best"][n] == leg["pde"][n] and out["total"][n] == pytest.approx(2 * leg["pde"][n])
+    frame = js.run({"x": {"do": "frames", "decks": [text]}})["x"][0]    # and so while a leg is dragged, in the table and in the diagram
+    x, curves = np.array(frame["book"]["x"]), frame["book"]["legs"]["D"]
+    for n in ("Delta", "Gamma", "Vega", "Theta", "Rho"):    # from a much coarser grid
+        assert frame["legs"]["D"][n] == pytest.approx(leg["pde"][n], rel=0.04), n
+        assert np.interp(100, x, np.array(curves[n], float)) == pytest.approx(leg["pde"][n], rel=0.04), n
+
+
+def test_a_finer_grid_does_not_spoil_cev_prices_at_zero():
+    """The variance of log S has no bound at zero: rounding there once put this price 0.48 out on 3,200 nodes."""
+    text = ".model cev S0=100 r=0.05 q=0.02 sigma=0.8 beta=0.1\nP 1 put K=60 T=2\n.pde nx=3200 nt=400\n.mc paths=512 steps=4"
+    want = cev_law(f.parse(text)["model"], 2)[1]("put", 60)
+    for legs in (book(text)["legs"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]):
+        assert legs["P"]["pde"]["PV"] == pytest.approx(want, abs=5e-4)
+
+
+@pytest.mark.parametrize("beta, sigma, T", [*AT_ZERO, (0.8, 0.3, 1)])
+def test_cev_vanna_and_volga_by_pde_match_the_exact_law(beta, sigma, T):
+    text = f".model cev S0=100 r=0.05 q=0.02 sigma={sigma} beta={beta}\nC 1 call K=100 T={T}\nP 1 put K=80 T={T}\nI 1 put K=100 B=60 barrier=down-in T={T}\nO 1 put K=100 B=60 barrier=down-out T={T}\nV 1 put K=100 T={T}\n.mc paths=512 steps=4"
+    deck, theirs = f.parse(text), js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]
+    m, got = deck["model"], {g["name"]: f.price(deck)["legs"][g["name"]] for g in deck["legs"]}
+    for g in deck["legs"][:2]:
+        V = lambda x, y: cev_law({**m, "S0": x, "sigma": y * (x / 100) ** (beta - 1)}, T)[1](g["kind"], g["K"])
+        r = got[g["name"]]
+
+        def fd(a, b):
+            return ((V(100 + a, sigma + b) - V(100 + a, sigma - b) - V(100 - a, sigma + b) + V(100 - a, sigma - b)) / (4 * a * b),
+                    (V(100, sigma + b) - 2 * V(100, sigma) + V(100, sigma - b)) / b**2)
+        coarse, fine = fd(0.05, 0.001 * sigma), fd(0.025, 0.0005 * sigma)
+        want = {"Vanna": (4 * fine[0] - coarse[0]) / 3, "Volga": (4 * fine[1] - coarse[1]) / 3}
+        assert abs(r["best"]["Vanna"] - want["Vanna"]) < 1e-5, (g["name"], r["best"]["Vanna"], want["Vanna"])
+        assert abs(r["best"]["Volga"] - want["Volga"]) < 2e-3, (g["name"], r["best"]["Volga"], want["Volga"])
+    for name in ("Vanna", "Volga"):
+        assert got["I"]["pde"][name] + got["O"]["pde"][name] == pytest.approx(got["V"]["pde"][name], rel=1e-9)
+        for leg in got:
+            assert theirs[leg]["pde"][name] == pytest.approx(got[leg]["pde"][name], rel=1e-7, abs=1e-7), (leg, name)
+
+
+def test_vanna_and_volga_of_cev_barriers_and_early_exercise_are_what_revaluing_gives():
+    deck = f.parse(MODELS["cev"] + "O 1 call K=100 T=1 barrier=up-out B=130 rebate=2\nA 1 put K=105 T=1 ex=american\nB 1 put K=105 T=1 ex=bermudan dates=4\n")
+    m, e = deck["model"], 2e-3
+    for g in deck["legs"]:
+        mid, (up, dn) = f.pde(m, g), (f.pde(m | {"sigma": m["sigma"] + s}, g) for s in (e, -e))
+        assert mid["Vanna"] == pytest.approx((up["Delta"] - dn["Delta"]) / (2 * e), rel=2e-2 if g["ex"] == "bermudan" else 5e-3), g["name"]    # exercise dates fall between nodes
+        if g["ex"] == "european":
+            assert mid["Volga"] == pytest.approx((up["Vega"] - dn["Vega"]) / (2 * e), rel=5e-3), g["name"]
+        else:
+            assert "Volga" not in mid
+
+
+def test_cev_vanna_and_volga_against_quantlib():
+    """QuantLib's CEV engine gives NPV only, and only for r = q. Vanna and Volga are finite differences of that price."""
+    ql = pytest.importorskip("QuantLib")
+    for beta, sigma, T in [(0.1, 0.4, 1), (0.3, 0.6, 1), (0.5, 0.8, 2), (0.5, 0.2, 1)]:
+        days, m = int(round(T * 365)), {"kind": "cev", "S0": 100.0, "r": 0.03, "q": 0.03, "sigma": sigma, "beta": beta}
+        T = days / 365
+        for side, K in (("call", 100.0), ("put", 70.0)):
+            def price(S, sig):    # sig is quoted at 100, so the CEV coefficient stays put when S moves
+                engine = ql.AnalyticCEVEngine(S, sig * 100 ** (1 - beta), beta, oracle.curve(0.03))
+                return oracle.priced(ql.VanillaOption(ql.PlainVanillaPayoff(oracle.SIDE[side], K), oracle.european(days)), engine)["PV"]
+            a, b = 0.05, 0.001 * sigma
+            vanna = (price(100 + a, sigma + b) - price(100 + a, sigma - b) - price(100 - a, sigma + b) + price(100 - a, sigma - b)) / (4 * a * b)
+            volga = (price(100, sigma + b) - 2 * price(100, sigma) + price(100, sigma - b)) / b**2
+            got = f.pde(m, {"kind": side, "K": K, "T": T, "ex": "european", "name": "A"})
+            assert abs(got["Vanna"] - vanna) < 1e-5 and abs(got["Volga"] - volga) < 1e-3, (beta, side, got["Vanna"], vanna, got["Volga"], volga)
 
 
 def test_quantlib_agrees_about_cev_at_zero():

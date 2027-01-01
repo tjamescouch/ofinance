@@ -4,6 +4,7 @@ import os
 import pytest
 
 import chrome
+import js
 import ofinance as f
 
 pytestmark = pytest.mark.skipif(not chrome.find(), reason="needs Chrome")
@@ -91,6 +92,21 @@ def test_paths_can_be_reweighted_to_another_volatility(page):
     assert "Black–Scholes" in first["table"] and "of 65,536 equal paths" in first["status"]
     assert first["value"].endswith("80% of the model's") and last["value"].endswith("110% of the model's")
     assert last["table"] != first["table"] and after["table"] == before["table"]
+
+
+def test_simulated_greeks_carry_their_error(page):
+    asian, european = page["simulated"][0], page["simulated"][1]
+    assert all("±" in v for v in asian[6:] if v != "—") and sum("±" in v for v in asian[6:]) >= 5
+    assert not any("±" in v for v in european[6:])
+    assert page["simulatedCard"].count("±") >= 5
+    text = ".model gbm S0=100 sigma=0.2\n.mc paths=4096 steps=16\nAVG 1 asian-call avg=arith K=100 T=1\nEUR 1 call K=100 T=1"
+    mc = js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["AVG"]["mc"]
+    for shown, name in zip(asian[6:], ("Delta", "Gamma", "Vega", "Theta", "Rho", "Vanna", "Volga")):
+        if "±" in shown:
+            assert float(shown.split("±")[1]) == pytest.approx(1.96 * mc[name + "_se"], rel=0.06), name    # 95% confidence, to two digits
+    delta, gamma, vega, theta, rho, vanna, volga = page["filled"][6:]    # a Heston digital: by PDE, but for what it does not give
+    assert "—" not in "".join(page["filled"][6:])
+    assert not any("±" in v for v in (delta, gamma, vega, theta, rho)) and "±" in vanna and "±" in volga
 
 
 def test_every_view_draws(page):

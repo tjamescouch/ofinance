@@ -17,7 +17,7 @@
 
 - educational and quantitative research instrument only: never connect to live brokerage order routing, custody, or personalized investment advice feeds
 - display Monte Carlo `95%` confidence intervals (`+- 1.96 * stderr`), martingale drift errors, and static butterfly and calendar arbitrage warnings transparently alongside every price [partial: baskets and short rates report no martingale error, and arbitrage is checked only on calibrated surfaces]
-- display every Monte Carlo Greek with its own `95%` interval [not-implemented: the engines compute the standard errors, but the page and its telemetry card print these Greeks without them, and leave `Vanna` and `Volga` blank wherever a PDE price takes precedence]
+- display every Monte Carlo Greek with its own `95%` interval, in the table and the telemetry card, and fill in from it any Greek that the leg's formula or PDE does not give [partial: the book's total sums the legs without an interval]
 - refuse unsupported payoff cards, invalid expiries, or non-positive-semidefinite correlation matrices explicitly by name
 
 ## layout & style
