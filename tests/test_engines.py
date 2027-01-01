@@ -150,6 +150,34 @@ def test_heston_bermudan_against_quantlib(dates):
         assert got["PV"] == pytest.approx(want, abs=1e-3)
 
 
+# Finite differences of QuantLib's AnalyticHestonEngine; that engine gives NPV only. Theta per year, Rho per 1.00 of rate.
+HESTON_QL = [
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "call", 100.0, 365),
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "put", 100.0, 365),
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "put", 120.0, 730),
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "call", 110.0, 90),
+    ({"kind": "heston", "S0": 100.0, "r": 0.05, "q": 0.00, "v0": 0.09, "kappa": 2.0, "theta": 0.04, "xi": 0.3, "rho": -0.5}, "call", 90.0, 180),
+    ({"kind": "heston", "S0": 80.0, "r": 0.01, "q": 0.02, "v0": 0.02, "kappa": 1.0, "theta": 0.06, "xi": 0.4, "rho": -0.8}, "put", 85.0, 500),
+]
+
+
+@pytest.mark.parametrize("m, side, K, days", HESTON_QL)
+def test_heston_theta_and_rho_against_quantlib(m, side, K, days):
+    """Signs follow QuantLib: a call's Rho is positive, a put's negative, and Theta of these European options is negative."""
+    want = oracle.heston_theta_rho(m, side, K, days)
+    leg = {"kind": side, "K": K, "T": days / 365, "ex": "european", "name": "A"}
+    closed, pde = f.closed(m, leg), f.pde(m, leg)
+    text = (f".model heston S0={m['S0']} r={m['r']} q={m['q']} v0={m['v0']} kappa={m['kappa']} theta={m['theta']} xi={m['xi']} rho={m['rho']}\n"
+            f"A 1 {side} K={K} T={days / 365}\n.mc paths=512 steps=4\n")
+    browser = js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["A"]
+    for got, theirs, tol in ((closed, browser["closed"], {"PV": 1e-7, "Theta": 1e-6, "Rho": 1e-6}),
+                             (pde, browser["pde"], {"PV": 1e-3, "Theta": 1e-3, "Rho": 1e-2})):
+        for name, w, t in zip(("PV", "Theta", "Rho"), want, (tol["PV"], tol["Theta"], tol["Rho"])):
+            assert abs(got[name] - w) < t, (name, got[name], w)
+            assert theirs[name] == pytest.approx(got[name], rel=1e-7, abs=1e-8), name
+        assert got["Theta"] < 0 and (got["Rho"] > 0) == (side == "call")
+
+
 @pytest.mark.parametrize("leg", [*(leg for leg, *_ in HESTON_FINE[:4]), "put K=100 T=1 ex=bermudan dates=4"])
 def test_heston_rho_is_what_revaluing_gives(leg):
     text = MODELS["heston"] + "A 1 " + leg

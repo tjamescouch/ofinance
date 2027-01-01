@@ -16,6 +16,17 @@ def curve(r: float):
     return ql.YieldTermStructureHandle(ql.FlatForward(TODAY, r, DC))
 
 
+def heston_theta_rho(m: dict, side: str, K: float, days: int) -> tuple[float, float, float]:
+    """PV, calendar Theta and Rho of a European Heston option, from QuantLib's analytic engine. That engine gives NPV only:
+    Theta is a fourth-order difference over one day, Rho a central difference over 1e-5 of the rate."""
+    def pv(d, r):
+        model = ql.HestonModel(ql.HestonProcess(curve(r), curve(m["q"]), quote(m["S0"]), m["v0"], m["kappa"], m["theta"], m["xi"], m["rho"]))
+        return priced(ql.VanillaOption(ql.PlainVanillaPayoff(SIDE[side], K), european(d)), ql.AnalyticHestonEngine(model, 1e-12, 200000))["PV"]
+    r, h, e = m["r"], 1, 1e-5
+    theta = -(-pv(days + 2, r) + 8 * pv(days + 1, r) - 8 * pv(days - 1, r) + pv(days - 2, r)) / (12 * h / 365)
+    return pv(days, r), theta, (pv(days, r + e) - pv(days, r - e)) / (2 * e)
+
+
 def heston_bermudan(m: dict, K: float, dates: int) -> float:
     """A put over one year of 300 days, so that 12, 25 and 50 dates fall on whole ones: every rate is scaled to QuantLib's year.
     Its finite differences on two grids, combined to cancel their leading error."""

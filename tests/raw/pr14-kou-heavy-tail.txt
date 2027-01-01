@@ -1,0 +1,5 @@
+command: pytest tests/test_engines.py::test_kou_pde_stays_with_fourier_when_the_up_tail_is_heavy
+tolerance: eta1=1.01 abs 0.05; eta1=1.05 and 1.5 abs 5e-4
+eta1=1.01 closed=99.6608035064 pde_py=99.6419520700 pde_js=99.6419520618 abs_err=1.8851e-02 tol=0.05 pass=True
+eta1=1.05 closed=67.8583830793 pde_py=67.8583877914 pde_js=67.8583877892 abs_err=4.7121e-06 tol=0.0005 pass=True
+eta1=1.5 closed=14.4509784939 pde_py=14.4509781428 pde_js=14.4509781311 abs_err=3.5114e-07 tol=0.0005 pass=True
