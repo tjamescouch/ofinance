@@ -55,6 +55,36 @@ def test_a_dragged_american_put_is_solved_in_full_on_release(page):
     assert f"{f.pde(deck['model'], deck['legs'][0], deck['pde'])['PV']:.6g}"[:6] in page["dragged"][1]
 
 
+def test_a_quick_estimate_says_so_until_the_full_solve_replaces_it(page):
+    put, call, total = page["rough"]
+    assert put[2] == "—" and all(v.startswith("≈") for v in (put[3], *put[6:10]))    # by a coarse PDE, not by a formula
+    assert "≈" not in "".join(call) and call[2] != "—"    # by the same formula as the full solve
+    assert total[2].startswith("≈")
+    assert "≈" not in str(page["settled"]) and page["settled"][0][3] != "—"
+
+
+def test_the_page_dims_only_its_old_numbers_while_it_waits(page):
+    assert page["waiting"] == ["1", "600"]
+
+
+def test_the_status_is_whole_on_a_narrow_screen(page):
+    assert page["narrow"] == [[True, True]] * 3
+
+
+def test_a_worker_that_failed_is_not_said_to_be_still_computing(page):
+    assert page["crash"][:2] == ["failed", "failed"] and "the worker failed: planted" in page["crash"][2]
+
+
+def test_a_price_known_to_be_off_says_so(page):
+    assert "A: the PDE price may be off by about 0.008" in page["doubt"] and "Feller" in page["doubt"]
+    assert "may be off" not in page["feller"]
+
+
+def test_decks_that_a_newer_one_replaced_are_not_solved_in_full(page):
+    sent, last = page["sent"]
+    assert 1 <= len(sent) <= 2 and sent[-1] == last
+
+
 def test_paths_can_be_reweighted_to_another_volatility(page):
     before, first, last, after = page["tilt"]
     assert before["off"] and not first["off"] and after["off"] and page["tiltHidden"]

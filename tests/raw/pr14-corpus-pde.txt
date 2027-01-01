@@ -1,0 +1,10 @@
+command: python measurement of corpus PDE |PV - QuantLib| on the Python engine, after rebase onto main
+family     n     max_abs_err  limit
+vanilla  160   1.1113e-05  5e-4
+barrier  120   3.0149e-06  5e-4
+american  60   1.8148e-04  5e-4
+heston    60   4.5809e-04  1e-3
+merton    50   2.0288e-06  5e-4
+cev       50   3.6909e-06  5e-4
+rates     75   1.0982e-06  5e-4
+all PDE families within absolute limits

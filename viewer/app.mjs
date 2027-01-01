@@ -19,17 +19,21 @@ const working = on => stage.setAttribute('aria-busy', on);    // from the first 
 function ask(text) { working(true); if (busy) { waiting = text; return; } busy = true; quick.postMessage({id: ++job, text, quick: true}); }
 quick.onmessage = ({data}) => {
   busy = false;
-  if (data.part === 'frame') { R.deck = data.deck; R.book = {data: data.book}; for (const g of data.deck.legs) { const had = R.price?.legs[g.name]; R.price ??= {legs: {}}; R.price.legs[g.name] = {closed: null, pde: null, tele: had?.tele, best: data.legs[g.name] ?? had?.best, stale: true, mc: had?.mc}; } R.frameMs = data.ms; render(); }
+  if (data.part === 'frame') { R.deck = data.deck; R.book = {data: data.book, rough: data.deck.legs.some(g => data.legs[g.name]?.rough)}; for (const g of data.deck.legs) { const had = R.price?.legs[g.name], now = data.legs[g.name]; R.price ??= {legs: {}}; R.price.legs[g.name] = {closed: null, pde: null, tele: had?.tele, best: now ?? had?.best, stale: true, rough: !now || !!now.rough, solved: !!now, mc: had?.mc}; } R.frameMs = data.ms; render(); }
   else if (data.part === 'refused') notice(data.message, true);
   if (waiting !== null) { const t = waiting; waiting = null; ask(t); } else if (!dragging && !timer) run();
 };
-let current = 0;
+let current = 0, solving = 0, queued = null, slow = 0;
+// Only the newest deck waits while the full worker prices one: whatever was asked for in between is never solved.
+function solve(task) { if (solving) { queued = task; return; } solving = task.id; full.postMessage({...task, view, leg}); }
 export function run() {
   clearTimeout(timer); timer = 0; current = ++job; R.pending = true; leaning = next = false; working(true); $('status').textContent = 'computing';
+  clearTimeout(slow); slow = setTimeout(() => { if (document.body.classList.contains('stale') && !dragging) $('status').textContent = 'still computing: Heston barriers can take ten seconds'; }, 1500);
   document.body.classList.add('stale');    // what is on screen belongs to the deck before this one
-  full.postMessage({id: current, text: deckBox.value, view, leg});
+  solve({id: current, text: deckBox.value});
 }
 full.onmessage = ({data: {id, part, ...d}}) => {
+  if (id === solving && ['price', 'refused', 'error'].includes(part)) { solving = 0; if (queued) { const task = queued; queued = null; solve(task); } }
   if (id !== current) return;
   document.body.classList.remove('stale');
   if (part === 'refused' || part === 'error') { working(false); R = {refused: d.message}; notice(d.message, true); $('status').textContent = part === 'error' ? 'failed' : 'refused'; if (part === 'error') console.error(d.stack); render(); say(d.message); return; }
@@ -43,17 +47,20 @@ full.onmessage = ({data: {id, part, ...d}}) => {
   if (part === 'calibration') notice();
   render();
 };
-for (const w of [quick, full]) w.onerror = e => { working(false); notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
+for (const w of [quick, full]) w.onerror = e => { clearTimeout(slow); working(false); if (w === full) { solving = 0; queued = null; } notice(`the worker failed: ${e.message}`, true); $('status').textContent = 'failed'; };
 
 let spoken = 0;
 function say(text) { clearTimeout(spoken); spoken = setTimeout(() => { $('live').textContent = text; }, 250); }
 function summary() { const t = total('PV'); if (R.deck?.legs.length) say(`Book value ${fmt(t, 6)}. ${R.deck.legs.length} legs priced.`); }
+// A number from a drag's coarse grid, or one the drag did not compute again, until the full solve replaces it.
+const ROUGH = '<abbr title="A quick estimate; the full solve is on its way">≈</abbr>', about = (rough, v, digits) => (rough && Number.isFinite(v) ? ROUGH : '') + fmt(v, digits);
+const rough = () => R.deck.legs.some(g => R.price.legs[g.name]?.rough);
 const total = n => R.deck.legs.reduce((s, g) => s + g.qty * (R.price.legs[g.name]?.best?.[n] ?? NaN), 0);
 
 function notice(message, bad = false) {
   const out = [];
   if (message) out.push(['bad', (bad ? '✕ ' : '') + message]);
-  for (const n of R.deck?.notices ?? []) out.push(['', '! ' + n]);
+  for (const n of R.price?.notices ?? R.deck?.notices ?? []) out.push(['', '! ' + n]);
   if (R.cloud?.why) out.push(['', `! ${R.cloud.why}; paths were drawn in float64 on the CPU`]);
   for (const w of R.calibration?.data?.warnings ?? []) out.push(['bad', '! ' + w]);
   $('notices').innerHTML = out.map(([c, t]) => `<p class="${c}">${esc(t)}</p>`).join(''); $('notices').hidden = !out.length;
@@ -90,7 +97,7 @@ function lean() {
 $('tilt-on').onchange = $('tilt-to').oninput = lean;
 const tilted = d => `Reweighted to a volatility of ${(100 * d.vol).toFixed(1)}%: worth ${Math.round(d.effective).toLocaleString('en')} of ${d.paths.toLocaleString('en')} equal paths, forward off by ${fmt(100 * d.drift, 2)}%`;
 function pick(name) { leg = name; render(); if (name) say(describe(name)); if (view === 'pde') run(); }
-function describe(name) { const g = R.deck?.legs.find(x => x.name === name), b = R.price?.legs[name]?.best; return g ? `${name}: ${g.qty} ${g.kind}${g.K ? `, strike ${g.K}` : ''}${g.B ? `, ${g.barrier} barrier ${g.B}` : ''}, expiry ${g.T} years. Value ${fmt(b?.PV)}, delta ${fmt(b?.Delta)}.` : ''; }
+function describe(name) { const g = R.deck?.legs.find(x => x.name === name), b = R.price?.legs[name]?.best; return g ? `${name}: ${g.qty} ${g.kind}${g.K ? `, strike ${g.K}` : ''}${g.B ? `, ${g.barrier} barrier ${g.B}` : ''}, expiry ${g.T} years. Value ${R.price?.legs[name]?.rough ? 'about ' : ''}${fmt(b?.PV)}, delta ${fmt(b?.Delta)}.` : ''; }
 
 // --- drawing ---
 const swatch = i => `<svg width="20" height="4" aria-hidden="true"><path d="M0 2H20" stroke="currentColor" stroke-width="1.8" stroke-dasharray="${DASH[i % DASH.length].join(' ')}"/></svg>`;
@@ -109,13 +116,13 @@ function render() {
 function table() {
   if (!R.deck || !R.price) { $('table').innerHTML = ''; $('ledger').innerHTML = ''; return; }
   const ci = r => r?.refused ? `<small title="${esc(r.refused)}">refused</small>` : r ? `${fmt(r.PV, 6)} <small>±${fmt(1.96 * r.se, 2)}</small>` : R.pending ? '<small>…</small>' : '—';
-  const row = g => { const p = R.price.legs[g.name] ?? {}, b = p.best ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${p.stale && !p.closed ? fmt(b.PV, 6) : fmt(p.closed?.PV, 6)}</td><td>${fmt(p.pde?.PV, 6)}</td><td class="${p.stale ? 'stale' : ''}">${ci(p.mc)}</td><td>${p.tele?.IV ? (100 * p.tele.IV).toFixed(2) : '—'}</td>${GREEKS.map(n => `<td>${fmt(b[n] ?? (n === 'Delta' && b.Delta1 !== undefined ? b.Delta1 : NaN))}</td>`).join('')}</tr>`; };
+  const row = g => { const p = R.price.legs[g.name] ?? {}, b = p.best ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${p.stale ? p.rough ? '—' : fmt(b.PV, 6) : fmt(p.closed?.PV, 6)}</td><td>${p.stale && p.solved && p.rough ? about(true, b.PV, 6) : fmt(p.pde?.PV, 6)}</td><td class="${p.stale ? 'stale' : ''}">${ci(p.mc)}</td><td>${p.tele?.IV ? (100 * p.tele.IV).toFixed(2) : '—'}</td>${GREEKS.map(n => `<td>${about(p.rough, b[n] ?? (n === 'Delta' && b.Delta1 !== undefined ? b.Delta1 : NaN))}</td>`).join('')}</tr>`; };
   if (view === 'calibration' && R.calibration?.data) {
     const c = R.calibration.data; $('table').innerHTML = `<table><caption>Calibration to quotes</caption><thead><tr><th scope="col">Expiry</th><th scope="col">Strike</th><th scope="col">Quoted IV %</th><th scope="col">Model IV %</th><th scope="col">Error, bps</th></tr></thead><tbody>${c.rows.map(r => `<tr><th scope="row">${r[0]}</th><td>${r[1]}</td><td>${(100 * r[2]).toFixed(3)}</td><td>${(100 * r[3]).toFixed(3)}</td><td>${(1e4 * (r[3] - r[2]) + 0).toFixed(2).replace(/^-(0\.0+)$/, '$1')}</td></tr>`).join('')}</tbody></table>`;
   } else if (view === 'paths' && R.tilt) {
     $('table').innerHTML = `<table><caption>Legs on the reweighted paths</caption><thead><tr><th scope="col">Leg</th><th scope="col">Qty</th><th scope="col">Paths as drawn</th><th scope="col">Reweighted</th><th scope="col">Change</th><th scope="col" title="Black–Scholes at the same volatility. A leg that depends only on S at expiry should match it; the rest shows what the model's own paths add.">Black–Scholes</th></tr></thead><tbody>${R.deck.legs.map(g => { const l = R.tilt.legs[g.name] ?? {}; return `<tr class="${g.name === leg ? 'sel' : ''}"><th scope="row">${esc(g.name)}</th><td>${g.qty}</td><td>${fmt(l.before, 6)}</td><td>${fmt(l.PV, 6)}</td><td>${fmt(l.PV - l.before)}</td><td>${fmt(l.lognormal ?? NaN, 6)}</td></tr>`; }).join('')}</tbody></table>`;
   } else if (view === 'hedge' && R.hedge?.data) $('table').innerHTML = `<table><caption>Replication error</caption><thead><tr><th scope="col">Rebalances</th><th scope="col">Mean P&amp;L</th><th scope="col">Standard deviation</th><th scope="col">sd × √N</th></tr></thead><tbody>${R.hedge.data.runs.map(r => `<tr><th scope="row">${r.n}</th><td>${fmt(r.mean)}</td><td>${fmt(r.sd)}</td><td>${fmt(r.sd * Math.sqrt(r.n))}</td></tr>`).join('')}</tbody></table>`;
-  else if (R.deck.legs.length) $('table').innerHTML = `<table><caption>Prices and Greeks by leg</caption><thead><tr><th scope="col">Leg</th><th scope="col">Qty</th><th scope="col">Closed / Fourier</th><th scope="col">PDE</th><th scope="col">Monte Carlo</th><th scope="col">IV %</th>${GREEKS.map(g => `<th scope="col">${g}</th>`).join('')}</tr></thead><tbody>${R.deck.legs.map(row).join('')}<tr class="total"><th scope="row">Book</th><td></td><td colspan="2" title="Each leg by its closed form, else its PDE, else Monte Carlo">${fmt(total('PV'), 6)}</td><td></td><td></td>${GREEKS.map(n => `<td>${fmt(total(n))}</td>`).join('')}</tr></tbody></table>`;
+  else if (R.deck.legs.length) $('table').innerHTML = `<table><caption>Prices and Greeks by leg</caption><thead><tr><th scope="col">Leg</th><th scope="col">Qty</th><th scope="col">Closed / Fourier</th><th scope="col">PDE</th><th scope="col">Monte Carlo</th><th scope="col">IV %</th>${GREEKS.map(g => `<th scope="col">${g}</th>`).join('')}</tr></thead><tbody>${R.deck.legs.map(row).join('')}<tr class="total"><th scope="row">Book</th><td></td><td colspan="2" title="Each leg by its closed form, else its PDE, else Monte Carlo">${about(rough(), total('PV'), 6)}</td><td></td><td></td>${GREEKS.map(n => `<td>${about(rough(), total(n))}</td>`).join('')}</tr></tbody></table>`;
   else $('table').innerHTML = '';
   const m = R.mc, mg = m?.martingale, bits = [];
   if (mg) bits.push(`martingale error <b>${fmt(mg[0], 2)}</b> ±${fmt(1.96 * mg[1], 2)}`);
@@ -173,7 +180,7 @@ function drawPayoff(d) {
   if (g1) line(c, up, px, of('PV').map(f.py), {width: 2, dash: DASH[legs.indexOf(g1) % DASH.length]});
   legs.forEach((l, i) => line(c, dn, px, d.legs[l.name][name].map(v => g.py(v * l.qty)), {dash: DASH[i % DASH.length], width: l.name === on ? 2.4 : 1.1, color: l.name === on ? INK.hi : INK.low, alpha: on && l.name !== on ? 0.5 : 1})); line(c, dn, px, gk.map(g.py), {width: 2.2, alpha: on ? 0.4 : 1});
   const last = s => { let i = s.length - 1; while (i > 0 && !(px[i] < up.x + up.w - 4 && Number.isFinite(s[i]))) i--; return i; }, i1 = last(pv), i2 = last(pay), ya = f.py(pv[i1]), yb = f.py(pay[i2]), close = Math.abs(ya - yb) < 16, into = v => Math.max(up.y + 8, Math.min(up.y + up.h - 8, v));
-  if (Number.isFinite(ya)) tag(c, 'now', px[i1] - 6, into(ya - 10), {align: 'right', color: INK.hi}); if (Number.isFinite(yb)) tag(c, 'at expiry', px[i2] - (close ? 46 : 6), into(yb + (close ? 11 : -10)), {align: 'right'});
+  if (Number.isFinite(ya)) tag(c, R.book.rough ? 'now ≈' : 'now', px[i1] - 6, into(ya - 10), {align: 'right', color: INK.hi}); if (Number.isFinite(yb)) tag(c, 'at expiry', px[i2] - (close ? 46 : 6), into(yb + (close ? 11 : -10)), {align: 'right'});
   if (hover?.x !== undefined) for (const b of [up, dn]) line(c, b, [f.px(hover.x), f.px(hover.x)], [b.y, b.y + b.h], {width: 1, color: INK.mid, dash: [2, 3]});
   const Tm = Math.max(...legs.map(l => l.T)) * 1.7, ry = e.y + e.h + 8; c.fillStyle = INK.low; c.textAlign = 'right'; c.textBaseline = 'middle'; c.fillText('expiry', e.x - 6, ry); line(c, {x: e.x, y: ry - 6, w: e.w, h: 12}, [e.x, e.x + e.w], [ry, ry], {width: 1, color: INK.axis});
   map = {...f, kind: 'payoff', X, up, dn, rail: {y: ry, x: e.x, w: e.w, max: railMax ?? Tm}};
@@ -264,10 +271,10 @@ function card() {
   const box = $('card'); let text = '', at = null;
   if (hover && map && R.deck) {
     if (hover.leg) {
-      const p = R.price?.legs[hover.leg], b = p?.best; if (b) { text = `<b>${esc(hover.leg)}</b>\n` + [lineOf('PV', fmt(b.PV, 6)), p.tele?.IV ? lineOf('IV %', (100 * p.tele.IV).toFixed(2)) : '', ...GREEKS.map(n => b[n] === undefined ? '' : lineOf(n, fmt(b[n]))), p.tele?.PITM !== undefined ? lineOf('P(ITM)', fmt(p.tele.PITM, 3)) : ''].filter(Boolean).join('\n'); at = [stage.clientWidth, 34]; }
+      const p = R.price?.legs[hover.leg], b = p?.best; if (b) { text = `<b>${esc(hover.leg)}</b>\n` + [lineOf('PV', about(p.rough, b.PV, 6)), p.tele?.IV ? lineOf('IV %', (100 * p.tele.IV).toFixed(2)) : '', ...GREEKS.map(n => b[n] === undefined ? '' : lineOf(n, about(p.rough, b[n]))), p.tele?.PITM !== undefined ? lineOf('P(ITM)', fmt(p.tele.PITM, 3)) : ''].filter(Boolean).join('\n'); at = [stage.clientWidth, 34]; }
     } else if (map.kind === 'payoff' && hover.x !== undefined) {
       const d = R.book.data, i = Math.max(0, Math.min(d.x.length - 1, Math.round((hover.x - d.x[0]) / (d.x[1] - d.x[0])))), g = R.deck.legs.filter(l => !leg || l.name === leg), v = k => g.reduce((s, l) => s + l.qty * d.legs[l.name][k][i], 0);
-      text = `<b>${leg ? esc(leg) : 'book'}</b> at ${fmt(d.x[i])}\n` + ['PV', 'payoff', ...GREEKS].map(k => lineOf(k, fmt(v(k)))).join('\n'); at = [hover.px, hover.py];
+      text = `<b>${leg ? esc(leg) : 'book'}</b> at ${fmt(d.x[i])}${R.book.rough ? ` ${ROUGH}` : ''}\n` + ['PV', 'payoff', ...GREEKS].map(k => lineOf(k, fmt(v(k)))).join('\n'); at = [hover.px, hover.py];
     } else if (map.kind === 'paths' && hover.x !== undefined && hover.x >= 0 && hover.x <= R.cloud.t.at(-1)) {
       const d = R.cloud, i = d.t.reduce((b, t, j) => Math.abs(t - hover.x) < Math.abs(d.t[b] - hover.x) ? j : b, 0), h = d.columns[i], b = Math.floor((hover.y - d.lo) / (d.hi - d.lo) * d.rows); let below = 0, all = 0; h.forEach((v, j) => { all += v; if (j <= b) below += v; });
       text = `t      ${fmt(d.t[i], 3)}\n${d.unit.padEnd(7)}${fmt(hover.y)}\nP(&lt;${esc(d.unit)}) ${fmt(below / Math.max(all, 1), 3)}`; at = [hover.px, hover.py];

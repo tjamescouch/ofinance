@@ -6,6 +6,7 @@ import pytest
 from scipy import special, stats
 
 import js
+import oracle
 import ofinance as f
 
 GBM = ".model gbm S0=100 r=0.05 q=0.02 sigma=0.2\n"
@@ -36,11 +37,157 @@ def test_put_call_parity_of_closed_forms(model):
         assert legs["C"]["closed"][name] - legs["P"]["closed"][name] == pytest.approx(want[name], abs=1e-10), name
 
 
-@pytest.mark.parametrize("model", ["gbm", "cev", "merton", "kou"])
+@pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton", "kou"])
 def test_put_call_parity_of_the_pde(model):
-    legs = book(MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\nF 1 forward K=95 T=1\n.mc paths=1024 steps=8")["legs"]
-    for name in PRIMARY:
-        assert legs["C"]["pde"][name] - legs["P"]["pde"][name] == pytest.approx(legs["F"]["pde"][name], abs=1e-10), name
+    text = MODELS[model] + "C 1 call K=95 T=1\nP 1 put K=95 T=1\n.mc paths=1024 steps=8"
+    m = f.parse(text)["model"]
+    S, D, DK = m["S0"], math.exp(-m["q"]), 95 * math.exp(-m["r"])
+    want = {"PV": S * D - DK, "Delta": D, "Gamma": 0, "Vega": 0, "Theta": m["q"] * S * D - m["r"] * DK, "Rho": DK}
+    for legs in (book(text)["legs"], js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]):
+        for name in want:
+            assert legs["C"]["pde"][name] - legs["P"]["pde"][name] == pytest.approx(want[name], abs=1e-10), name
+
+
+# PV and Theta by `two_grids(pde2d, 1760, 160, 600)`, Theta from its PV at T +- 0.005: too slow to solve here
+HESTON_FINE = [
+    ("put K=100 T=1 ex=american", 6.83376, -3.1572),
+    ("put K=100 T=1 barrier=down-in B=85", 6.26647, -3.2989),
+    ("digital-call K=100 T=1", 0.58272, 0.0211),
+    ("call K=100 T=1 barrier=up-out B=130 rebate=2", 6.36360, 0.4675),
+    ("call K=100 T=1 barrier=up-out B=115", 1.41757, 1.6964),    # PV from QuantLib, as below
+    ("call K=100 T=2 barrier=up-out B=150", 9.73561, 0.7509),
+]
+
+
+KNOCK_OUTS = [(0.7, "call K=80 T=1 barrier=down-out B=90", 15.5183), (0.95, "call K=80 T=1 barrier=down-out B=90", 15.3641),
+              (0.95, "call K=100 T=1 barrier=down-out B=90 rebate=10", 13.1827), (0.7, "put K=100 T=1 barrier=down-in B=85", 4.5053)]
+
+
+@pytest.mark.parametrize("leg, pv, theta", HESTON_FINE)
+def test_heston_pde_against_a_much_finer_grid(leg, pv, theta):
+    text = MODELS["heston"] + "A 1 " + leg
+    deck = f.parse(text)
+    for got in (f.pde(deck["model"], deck["legs"][0]), js.run({"x": {"do": "price", "deck": text + "\n.mc paths=512 steps=4"}})["x"]["legs"]["A"]["pde"]):
+        assert got["PV"] == pytest.approx(pv, abs=1e-3)
+        assert got["Theta"] == pytest.approx(theta, abs=5e-3)
+
+
+# PV by QuantLib's FdHestonBarrierEngine on 200, 400 and 800 steps (t and S; 0.4 times as many in v), extrapolated: its error is of first and second order
+@pytest.mark.parametrize("rho, leg, pv", KNOCK_OUTS)
+def test_heston_barriers_where_the_value_jumps_against_quantlib(rho, leg, pv):
+    text = MODELS["heston"].replace("rho=-0.7", f"rho={rho}") + "A 1 " + leg
+    deck = f.parse(text)
+    for got in (f.pde(deck["model"], deck["legs"][0]), js.run({"x": {"do": "price", "deck": text + "\n.mc paths=512 steps=4"}})["x"]["legs"]["A"]["pde"]):
+        assert got["PV"] == pytest.approx(pv, abs=1e-3)
+
+
+HARD = ".model heston S0=100 r=0.03 q=0.01 v0=0.02 kappa=1 theta=0.03 xi=0.9 rho=-0.7\n"
+
+
+# The errors, from grids up to four times as fine as the shipped one, extrapolated: 2.4e-3, 5.1e-3, 2.5e-3; then 3.0e-4, 9e-5 and none that is known
+@pytest.mark.parametrize("text, about", [
+    (HARD + "A 1 call K=100 T=1 barrier=up-out B=115", "0.003"), (HARD + "A 1 call K=100 T=3 barrier=up-out B=130", "0.008"),
+    (HARD.replace("-0.7", "0.7") + "A 1 call K=80 T=1 barrier=down-out B=90", "0.003"),
+    (MODELS["heston"] + "A 1 call K=100 T=1 barrier=up-out B=115", None), (MODELS["heston"].replace("xi=0.5", "xi=0.9") + "A 1 call K=100 T=1 barrier=up-out B=115", None),
+    (GBM + "A 1 call K=100 T=1 barrier=up-out B=115", None)])
+def test_a_heston_barrier_price_beyond_its_limit_is_a_notice(text, about):
+    text += "\n.mc paths=512 steps=4"
+    for said in (book(text)["notices"], js.run({"x": {"do": "price", "deck": text}})["x"]["notices"]):
+        said = [n for n in said if "Feller" not in n]
+        assert len(said) == (about is not None)
+        assert about is None or f"A: the PDE price may be off by about {about}," in said[0]
+
+
+FAT = ".model heston S0=100 r=0.03 q=0.01 v0=0.02 kappa=0.5 theta=0.03 xi=1.2 rho=0.6\n"    # log S has a fat upper tail
+
+
+# From this scheme on 1760 even steps to the old range and as many more as reach 3 times as far, 360 in v and 450 in time; a sparse-LU
+# solver of the reviewer's gives 1.8242, 27.2882 and 3.4804. On a range of so many standard moves they were 2.8e-2, 5.4e-3 and 2.8e-3 off
+@pytest.mark.parametrize("text, pv", [
+    (FAT + "A 1 call K=75 T=3 barrier=down-in B=85", 1.82639), (FAT + "A 1 call K=75 T=3 barrier=down-out B=85", 27.28596),
+    (".model heston S0=100 r=0.05 q=0 v0=0.03 kappa=1.2 theta=0.03 xi=1 rho=0.6\nA 1 call K=75 T=2 barrier=down-in B=85 rebate=2", 3.48091)])
+def test_the_heston_grid_reaches_as_far_as_its_fat_tail(text, pv):
+    text += "\n.mc paths=512 steps=4"
+    here, there = book(text), js.run({"x": {"do": "price", "deck": text}})["x"]
+    for r in (here, there):
+        assert r["legs"]["A"]["pde"]["PV"] == pytest.approx(pv, abs=1e-3)
+        assert not [n for n in r["notices"] if "Feller" not in n]
+    assert there["legs"]["A"]["pde"]["PV"] == pytest.approx(here["legs"]["A"]["pde"]["PV"], abs=1e-11)
+
+
+def test_the_notice_sees_a_heston_grid_that_ends_too_soon(monkeypatch):
+    """With a price from a grid that ends five standard moves out, the check must speak, by at least most of the error."""
+    deck = f.parse(FAT + "A 1 call K=75 T=3 barrier=down-out B=85")
+    m, g = deck["model"], deck["legs"][0]
+    monkeypatch.setattr(f, "MISS", 0.3)
+    pv = f.heston_pde(m, g)["PV"]
+    assert abs(pv - 27.28596) > 5e-3
+    said = f.doubt(m, g, pv)
+    assert said and float(said.split("off by about ")[1].split(",")[0]) > 0.8 * abs(pv - 27.28596)
+
+
+@pytest.mark.parametrize("rho, T", [(-0.7, 1.0), (0.6, 3.0)])
+def test_heston_moments_against_the_fourier_transform(rho, T):
+    """E[S^p] at p = 0 and 1 is known; between them it is an integral of option prices over strikes, and past an explosion there is none."""
+    m = f.parse(MODELS["heston"].replace("rho=-0.7", f"rho={rho}") + "A 1 call K=100 T=1")["model"]
+    assert f.log_moment(m, T, 0) == pytest.approx(0, abs=1e-14) and f.log_moment(m, T, 1) == pytest.approx((m["r"] - m["q"]) * T, abs=1e-14)
+    x = np.linspace(-12, 12, 1201)    # log K/S0. E[S^2] = 2 int C dK and E[S^p] = F^p + p (p - 1) int K^(p-2) (the option out of the money) dK
+    F = m["S0"] * math.exp((m["r"] - m["q"]) * T)
+    for p in (0.5, 1.5):
+        K = F * np.exp(x)
+        out = [max(f.closed(m, {"kind": "call" if z > 0 else "put", "K": float(a), "T": T, "ex": "european"})["PV"], 0) * math.exp(m["r"] * T) for z, a in zip(x, K)]
+        want = F ** p + p * (p - 1) * np.trapezoid(np.array(out) * K ** (p - 1), x)
+        assert m["S0"] ** p * math.exp(f.log_moment(m, T, p)) == pytest.approx(want, rel=1e-4)
+    assert f.log_moment(m, 50.0, 40.0) == math.inf
+
+
+@pytest.mark.parametrize("dates", [12, 25, 50])
+def test_heston_bermudan_against_quantlib(dates):
+    text = f".model heston S0=100 r=0.08 q=0.01 v0=0.04 kappa=1.5 theta=0.05 xi=0.5 rho=-0.7\nA 1 put K=100 T=1 ex=bermudan dates={dates}\n.mc paths=512 steps=4"
+    deck = f.parse(text)
+    want = oracle.heston_bermudan(deck["model"], 100, dates)
+    for got in (f.pde(deck["model"], deck["legs"][0]), js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["A"]["pde"]):
+        assert got["PV"] == pytest.approx(want, abs=1e-3)
+
+
+# Finite differences of QuantLib's AnalyticHestonEngine; that engine gives NPV only. Theta per year, Rho per 1.00 of rate.
+HESTON_QL = [
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "call", 100.0, 365),
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "put", 100.0, 365),
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "put", 120.0, 730),
+    ({"kind": "heston", "S0": 100.0, "r": 0.03, "q": 0.01, "v0": 0.04, "kappa": 1.5, "theta": 0.05, "xi": 0.5, "rho": -0.7}, "call", 110.0, 90),
+    ({"kind": "heston", "S0": 100.0, "r": 0.05, "q": 0.00, "v0": 0.09, "kappa": 2.0, "theta": 0.04, "xi": 0.3, "rho": -0.5}, "call", 90.0, 180),
+    ({"kind": "heston", "S0": 80.0, "r": 0.01, "q": 0.02, "v0": 0.02, "kappa": 1.0, "theta": 0.06, "xi": 0.4, "rho": -0.8}, "put", 85.0, 500),
+]
+
+
+@pytest.mark.parametrize("m, side, K, days", HESTON_QL)
+def test_heston_theta_and_rho_against_quantlib(m, side, K, days):
+    """Signs follow QuantLib: a call's Rho is positive, a put's negative, and Theta of these European options is negative."""
+    want = oracle.heston_theta_rho(m, side, K, days)
+    leg = {"kind": side, "K": K, "T": days / 365, "ex": "european", "name": "A"}
+    closed, pde = f.closed(m, leg), f.pde(m, leg)
+    text = (f".model heston S0={m['S0']} r={m['r']} q={m['q']} v0={m['v0']} kappa={m['kappa']} theta={m['theta']} xi={m['xi']} rho={m['rho']}\n"
+            f"A 1 {side} K={K} T={days / 365}\n.mc paths=512 steps=4\n")
+    browser = js.run({"x": {"do": "price", "deck": text}})["x"]["legs"]["A"]
+    for got, theirs, tol in ((closed, browser["closed"], {"PV": 1e-7, "Theta": 1e-6, "Rho": 1e-6}),
+                             (pde, browser["pde"], {"PV": 1e-3, "Theta": 1e-3, "Rho": 1e-2})):
+        for name, w, t in zip(("PV", "Theta", "Rho"), want, (tol["PV"], tol["Theta"], tol["Rho"])):
+            assert abs(got[name] - w) < t, (name, got[name], w)
+            assert theirs[name] == pytest.approx(got[name], rel=1e-7, abs=1e-8), name
+        assert got["Theta"] < 0 and (got["Rho"] > 0) == (side == "call")
+
+
+@pytest.mark.parametrize("leg", [*(leg for leg, *_ in HESTON_FINE[:4]), "put K=100 T=1 ex=bermudan dates=4"])
+def test_heston_rho_is_what_revaluing_gives(leg):
+    text = MODELS["heston"] + "A 1 " + leg
+    deck = f.parse(text)
+    m, g = deck["model"], deck["legs"][0]
+    up, dn = (f.pde(m | {"r": m["r"] + e}, g)["PV"] for e in (1e-3, -1e-3))
+    ours, theirs = f.pde(m, g), js.run({"x": {"do": "price", "deck": text + "\n.mc paths=512 steps=4"}})["x"]["legs"]["A"]["pde"]
+    assert ours["Rho"] == pytest.approx((up - dn) / 2e-3, rel=3e-3)
+    for n in PRIMARY:
+        assert theirs[n] == pytest.approx(ours[n], rel=1e-7, abs=1e-8), n
 
 
 @pytest.mark.parametrize("model", ["gbm", "cev", "heston", "merton", "kou"])
@@ -178,7 +325,7 @@ def test_the_jump_pde_against_fourier(model, T):
     for leg, r in got.items():
         for name, want in r["closed"].items():
             if name in r["pde"]:
-                assert r["pde"][name] == pytest.approx(want, rel=5e-4, abs=5e-4), (leg, name)
+                assert r["pde"][name] == pytest.approx(want, rel=0 if name == "PV" else 5e-4, abs=5e-4), (leg, name)
 
 
 @pytest.mark.parametrize("model", ["merton", "kou"])
